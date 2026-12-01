@@ -445,6 +445,7 @@ export default function EmployeeDetail() {
           onCancel={() => setEditOpen(false)}
           onSave={saveProfile}
           isHR={isHR}
+          canEditEmployeeId={currentUser?.role === 'super_admin'}
         />
       )}
       {resetOpen && <ResetModal id={id} onClose={() => setResetOpen(false)} />}

@@ -287,6 +287,7 @@ export default function Employees() {
           onCancel={() => setModal(null)}
           onSave={save}
           isHR={isHR}
+          canEditEmployeeId={currentUser?.role === 'super_admin'}
         />
       )}
 
@@ -645,7 +646,7 @@ function ImportEmployeesModal({ onClose, onImported }) {
   );
 }
 
-export function EmployeeForm({ mode, initial, departments, designations, onCancel, onSave, isHR }) {
+export function EmployeeForm({ mode, initial, departments, designations, onCancel, onSave, isHR, canEditEmployeeId = false }) {
   const [form, setForm] = useState(initial);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const toggleOff = (n) => {
@@ -665,7 +666,7 @@ export function EmployeeForm({ mode, initial, departments, designations, onCance
     >
       <div className="grid md:grid-cols-2 gap-3">
         <div><label className="label">Full Name</label><input className="input" value={form.name} onChange={(e) => set('name', e.target.value)} /></div>
-        <div><label className="label">Employee ID</label><input className="input" value={form.employeeId} onChange={(e) => set('employeeId', e.target.value)} disabled={mode === 'edit'} /></div>
+        <div><label className="label">Employee ID</label><input className="input" value={form.employeeId} onChange={(e) => set('employeeId', e.target.value)} disabled={mode === 'edit' && !canEditEmployeeId} /></div>
         <div><label className="label">Email</label><input className="input" value={form.email} onChange={(e) => set('email', e.target.value)} /></div>
         <div><label className="label">Phone</label><input className="input" value={form.phone || ''} onChange={(e) => set('phone', e.target.value)} /></div>
         {mode === 'create' && (

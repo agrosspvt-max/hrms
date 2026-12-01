@@ -262,6 +262,23 @@ const updateEmployee = asyncHandler(async (req, res) => {
   const patch = {};
   updatable.forEach((k) => { if (k in req.body) patch[k] = req.body[k]; });
   cleanRefs(patch);
+
+  // Employee ID: Super Admin only.  Forms always echo the current value,
+  // so an unchanged ID is ignored for everyone; only a real change is
+  // checked.  Every other record links to the user by ObjectId, so a new
+  // ID needs no cascade (salary slips keep their issued-time snapshot).
+  if ('employeeId' in req.body && req.body.employeeId != null) {
+    const nextEmpId = String(req.body.employeeId).trim();
+    if (nextEmpId !== target.employeeId) {
+      if (req.user.role !== 'super_admin') {
+        res.status(403); throw new Error('Only a Super Admin can change an Employee ID.');
+      }
+      if (!nextEmpId) { res.status(400); throw new Error('Employee ID cannot be empty.'); }
+      const clash = await User.exists({ employeeId: nextEmpId, _id: { $ne: target._id } });
+      if (clash) { res.status(400); throw new Error(`Employee ID "${nextEmpId}" is already in use.`); }
+      patch.employeeId = nextEmpId;
+    }
+  }
   if ('hodPermissions' in patch) patch.hodPermissions = normalizeHodPermissions(patch.hodPermissions);
   // Phase 29: validate and stamp attendance-mode audit fields whenever
   // the mode actually changes.  Falls through silently when the patch
@@ -354,6 +371,16 @@ const updateEmployee = asyncHandler(async (req, res) => {
       targetId: user._id,
       targetLabel: `${user.name} <${user.email}>`,
       meta: { from: target.role, to: patch.role },
+    });
+  }
+
+  if (patch.employeeId) {
+    logAudit(req, {
+      action: 'employee.employee_id_change',
+      targetType: 'User',
+      targetId: user._id,
+      targetLabel: `${user.name} <${user.email}>`,
+      meta: { from: target.employeeId, to: patch.employeeId },
     });
   }
 

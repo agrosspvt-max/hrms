@@ -182,7 +182,7 @@ function HRForm({ modal, setModal, departments, designations, onSave }) {
     >
       <div className="grid md:grid-cols-2 gap-3">
         <div><label className="label">Full Name</label><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} /></div>
-        <div><label className="label">Employee ID</label><input className="input" value={f.employeeId} onChange={(e) => set('employeeId', e.target.value)} disabled={modal.mode === 'edit'} placeholder="e.g. HR-002" /></div>
+        <div><label className="label">Employee ID</label><input className="input" value={f.employeeId} onChange={(e) => set('employeeId', e.target.value)} placeholder="e.g. HR-002" /></div>
         <div><label className="label">Email</label><input className="input" type="email" value={f.email} onChange={(e) => set('email', e.target.value)} /></div>
         <div><label className="label">Phone</label><input className="input" value={f.phone || ''} onChange={(e) => set('phone', e.target.value)} /></div>
         {modal.mode === 'create' && (
