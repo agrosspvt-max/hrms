@@ -37,6 +37,28 @@ const leaveSchema = new mongoose.Schema(
     revokedAt: { type: Date },
     revokeReason: { type: String, trim: true },
 
+    // Keep completed approval/revocation cycles when a request returns to Pending.
+    reopenedAt: Date,
+    reopenHistory: { type: [new mongoose.Schema({
+      reopenedAt: Date,
+      reopenedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      note: String,
+      decidedAt: Date,
+      decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      hrNote: String,
+      revokedAt: Date,
+      revokedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      revokeReason: String,
+      leaveType: String,
+      fromDate: Date,
+      toDate: Date,
+      dayType: String,
+      days: Number,
+      paid: Boolean,
+      modifiedOnApproval: Boolean,
+      modificationNote: String,
+    }, { _id: false })], default: undefined, select: false },
+
     // If approved but employee has no balance left, mark as unpaid.
     paid: { type: Boolean, default: true },
 

@@ -305,7 +305,7 @@ const listAll = asyncHandler(async (req, res) => {
   if (employee) where.employee = employee;
 
   let items = await Leave.find(where)
-    .populate('employee', 'name employeeId email role')
+    .populate('employee', 'name employeeId email role weeklyOff')
     .sort({ createdAt: -1 })
     .lean();
 
@@ -432,7 +432,7 @@ const decide = asyncHandler(async (req, res) => {
       lv.dayType = newDayType;
       modifiedOnApproval = true;
     }
-    if (fromChanged || toChanged || (newDayType && newDayType !== original.dayType)) {
+    if (lv.reopenedAt || fromChanged || toChanged || (newDayType && newDayType !== original.dayType)) {
       // Half-day is only valid on a single-day request.  If HR
       // widened / narrowed the range past 1 day, the day-type
       // reverts to 'full' automatically (unless HR just explicitly
@@ -459,19 +459,19 @@ const decide = asyncHandler(async (req, res) => {
       });
       if (priorDays !== lv.days) {
         modifications.push({ field: 'days', from: priorDays, to: lv.days });
+        modifiedOnApproval = true;
       }
     }
-    if (modifiedOnApproval && !lv.originalRequest?.capturedAt) {
+    if (lv.reopenedAt && lv.days <= 0) {
+      res.status(400);
+      throw new Error('This leave covers no working days. Change the dates or reject the request.');
+    }
+    if (modifiedOnApproval) {
       // Snapshot the ORIGINAL request exactly once so future edits
       // never overwrite what the employee actually asked for.
-      lv.originalRequest = {
-        leaveType:  original.leaveType,
-        fromDate:   original.fromDate,
-        toDate:     original.toDate,
-        dayType:    original.dayType,
-        days:       original.days,
-        capturedAt: new Date(),
-      };
+      if (!lv.reopenedAt && !lv.originalRequest?.capturedAt) {
+        lv.originalRequest = { ...original, capturedAt: new Date() };
+      }
       lv.modifiedOnApproval = true;
       lv.modifiedBy = req.user._id;
       lv.modifiedAt = new Date();
@@ -561,11 +561,12 @@ const decide = asyncHandler(async (req, res) => {
     targetId: lv._id,
     targetLabel: `${requester?.role || 'user'} ${lv.fromDate.toISOString().slice(0, 10)} → ${lv.toDate.toISOString().slice(0, 10)}`,
     meta: {
-      decision, paid: lv.paid, hrNote: hrNote || '',
+      decision, decidedAt: lv.decidedAt, paid: lv.paid, hrNote: hrNote || '',
       days: lv.days, deductedDays: decision === 'approved' && lv.paid ? lv.days : 0,
+      leaveType: lv.leaveType, fromDate: lv.fromDate, toDate: lv.toDate, dayType: lv.dayType,
       // Phase 77 -- always record the modification diff so the audit
       // log shows exactly what HR changed at approval time.
-      modifiedOnApproval,
+      modifiedOnApproval, modificationNote: modifiedOnApproval ? lv.modificationNote : '',
       modifications: modifiedOnApproval ? modifications.map((m) => ({
         field: m.field,
         from: m.from instanceof Date ? m.from.toISOString().slice(0, 10) : m.from,
@@ -786,10 +787,59 @@ const revoke = asyncHandler(async (req, res) => {
     targetType: 'Leave',
     targetId: lv._id,
     targetLabel: `${requester?.name || 'user'} ${lv.fromDate.toISOString().slice(0, 10)} → ${lv.toDate.toISOString().slice(0, 10)}`,
-    meta: { days: lv.days, paid: lv.paid, reason, restored: lv.paid ? lv.days : 0 },
+    meta: { revokedAt: lv.revokedAt, days: lv.days, paid: lv.paid, reason, restored: lv.paid ? lv.days : 0 },
   });
 
   res.json({ ...lv.toObject(), sync: syncSummary });
+});
+
+const reopen = asyncHandler(async (req, res) => {
+  const leave = await Leave.findById(req.params.id);
+  if (!leave) { res.status(404); throw new Error('Leave not found'); }
+  if (leave.status !== 'revoked') {
+    res.status(409);
+    throw new Error('Only revoked leave can be reopened.');
+  }
+
+  const employee = await User.findById(leave.employee).select('role');
+  if (!employee) { res.status(404); throw new Error('Employee not found'); }
+  if (employee.role !== 'employee' && req.user.role !== 'super_admin') {
+    res.status(403);
+    throw new Error('Only a Super Admin can reopen HR leave requests.');
+  }
+  if (String(leave.employee) === String(req.user._id)) {
+    res.status(403);
+    throw new Error('You cannot reopen your own leave request.');
+  }
+
+  const overlaps = await findOverlappingLeaves(leave.employee, leave.fromDate, leave.toDate, leave._id);
+  if (overlaps.length > 0) return res.status(409).json(_overlapConflictPayload(overlaps));
+
+  const {
+    decidedAt, decidedBy, hrNote, revokedAt, revokedBy, revokeReason,
+    leaveType, fromDate, toDate, dayType, days, paid, modifiedOnApproval, modificationNote,
+  } = leave;
+  const archive = {
+    decidedAt, decidedBy, hrNote, revokedAt, revokedBy, revokeReason,
+    leaveType, fromDate, toDate, dayType, days, paid, modifiedOnApproval, modificationNote,
+    reopenedAt: new Date(), reopenedBy: req.user._id, note: String(req.body?.note || '').trim(),
+  };
+  const updated = await Leave.findOneAndUpdate(
+    { _id: leave._id, status: 'revoked', updatedAt: leave.updatedAt },
+    {
+      $set: { status: 'pending', reopenedAt: archive.reopenedAt, modifiedOnApproval: false },
+      $unset: { decidedAt: 1, decidedBy: 1, hrNote: 1, revokedAt: 1, revokedBy: 1, revokeReason: 1, modifiedAt: 1, modifiedBy: 1, modificationNote: 1 },
+      $push: { reopenHistory: archive },
+    },
+    { new: true, runValidators: true },
+  );
+  if (!updated) { res.status(409); throw new Error('This leave changed. Refresh the request and try again.'); }
+
+  logAudit(req, {
+    action: 'leave.reopen', targetType: 'Leave', targetId: leave._id,
+    meta: { previousStatus: 'revoked', status: 'pending', note: archive.note },
+  });
+  res.json({ _id: updated._id, status: updated.status });
 });
 
 /* ================================================================
@@ -1038,4 +1088,4 @@ const edit = asyncHandler(async (req, res) => {
   res.json({ ...lv.toObject(), sync: syncSummary });
 });
 
-module.exports = { apply, myLeaves, listAll, decide, setBalance, calendar, revoke, edit };
+module.exports = { apply, myLeaves, listAll, decide, setBalance, calendar, revoke, reopen, edit };

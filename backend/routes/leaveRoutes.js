@@ -46,6 +46,7 @@ router.get('/employees/:employeeId/timeline', gate, history.employeeTimeline);
 router.get('/calendar', gate, c.calendar);
 router.patch('/:id/decision', gate, c.decide);
 router.post('/:id/revoke',    gate, c.revoke);
+router.post('/:id/reopen',    gate, c.reopen);
 // Phase 76 -- proper leave edit endpoint.  Preserves the original
 // document, records old + new values in AuditLog, triggers ONE
 // businessStateSync fan-out, and honours a force / forceReason

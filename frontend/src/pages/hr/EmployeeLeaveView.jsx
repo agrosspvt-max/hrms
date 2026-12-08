@@ -12,6 +12,7 @@ const eventLabels = {
   edited: 'Modified after approval',
   holiday: 'Recalculated after calendar change',
   revoked: 'Revoked',
+  reopened: 'Reopened for review',
 };
 const fieldLabels = {
   leaveType: 'Leave type', fromDate: 'Start date', toDate: 'End date',

@@ -35,6 +35,7 @@ export default function HRLeaves() {
   // HR note + revoke reason are all rendered in full here so long
   // remarks aren't lost behind a CSS truncate).
   const [viewing, setViewing] = useState(null);
+  const [reopening, setReopening] = useState(null);
   // Issue #2: company holidays fed into the pending-edit Days PREVIEW
   // so the in-table estimate matches the backend's holiday-aware
   // effectiveLeaveDays (the server remains the source of truth; a
@@ -146,7 +147,7 @@ export default function HRLeaves() {
     // actually differs.  Uses the same effective-days math so
     // weekly-offs never inflate the delta.
     const dLive = derivedDays(lv);
-    if ((edits.fromDate || edits.toDate) && dLive !== lv.days) {
+    if ((lv.reopenedAt || edits.fromDate || edits.toDate) && dLive !== lv.days) {
       out.push({ field: 'Days', from: lv.days, to: dLive });
     }
     return out;
@@ -201,6 +202,16 @@ export default function HRLeaves() {
     try {
       await api.post(`/leaves/${lv._id}/revoke`, { reason: reason.trim() });
       toast.success(`Leave revoked.${lv.paid ? ` ${lv.days} day(s) restored.` : ''}`);
+      load();
+    } catch (err) { toast.error(errMsg(err)); }
+  };
+
+  const reopen = async (note) => {
+    try {
+      await api.post(`/leaves/${reopening._id}/reopen`, { note });
+      toast.success('Leave reopened for review.');
+      setReopening(null);
+      setFilters((current) => current.status === 'revoked' ? { ...current, status: 'pending' } : current);
       load();
     } catch (err) { toast.error(errMsg(err)); }
   };
@@ -409,6 +420,10 @@ export default function HRLeaves() {
                         Revoke
                       </button>
                     )}
+                    {lv.status === 'revoked' && lv.employee && lv.employee._id !== user?._id
+                      && (isSuperAdmin || lv.employee.role === 'employee') && (
+                        <button className="btn-ghost" onClick={() => setReopening(lv)}>Reopen</button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -424,6 +439,8 @@ export default function HRLeaves() {
         />
       )}
 
+      {reopening && <ReopenLeaveModal lv={reopening} onClose={() => setReopening(null)} onConfirm={reopen} />}
+
       {/* Phase 77 -- pre-approval summary + mandatory HR ack. */}
       {confirming && (
         <ModifiedApprovalConfirmModal
@@ -434,6 +451,30 @@ export default function HRLeaves() {
         />
       )}
     </div>
+  );
+}
+
+function ReopenLeaveModal({ lv, onClose, onConfirm }) {
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const close = () => { if (!busy) onClose(); };
+  const confirm = async () => {
+    setBusy(true);
+    try { await onConfirm(note); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open title="Reopen Leave" onClose={close} footer={<>
+      <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Cancel</button>
+      <button type="button" className="btn-primary" disabled={busy} onClick={confirm}>{busy ? 'Reopening…' : 'Reopen'}</button>
+    </>}>
+      <p className="text-sm text-slate-600 mb-3">
+        Move {lv.employee.name}’s leave for {fmtDate(lv.fromDate)} to {fmtDate(lv.toDate)} back to Pending for a new decision.
+      </p>
+      <label className="block text-sm">
+        Reason for reopening (optional)
+        <textarea className="input mt-1" rows={3} value={note} onChange={(event) => setNote(event.target.value)} disabled={busy} />
+      </label>
+    </Modal>
   );
 }
 
@@ -614,7 +655,7 @@ function LeaveDetailsModal({ lv, onClose }) {
             approval differed from the original request.  Always
             renders `originalRequest` verbatim so the employee's
             true submission is never obscured. */}
-        {lv.modifiedOnApproval && lv.originalRequest && (
+        {lv.modifiedOnApproval && lv.originalRequest?.capturedAt && (
           <div>
             <div className="text-[11px] uppercase tracking-wide text-amber-700 mb-1">Modified by HR</div>
             <div className="grid grid-cols-2 gap-3 bg-amber-50 border border-amber-100 rounded-lg p-3 text-xs">

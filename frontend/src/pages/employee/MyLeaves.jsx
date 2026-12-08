@@ -149,7 +149,7 @@ export default function MyLeaves() {
                         {/* Phase 78 -- surface the ORIGINAL day count
                             when the approved duration differs from
                             what was requested. */}
-                        {lv.modifiedOnApproval && lv.originalRequest
+                        {lv.modifiedOnApproval && lv.originalRequest?.days != null
                           && Number(lv.originalRequest.days) !== Number(lv.days) && (
                           <div className="text-[10px] text-amber-700">
                             Requested: {lv.originalRequest.days} day(s)

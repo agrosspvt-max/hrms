@@ -64,7 +64,7 @@ const changesBetween = (before, after) => changeFields.flatMap((field) => {
   return from === to ? [] : [{ field, from, to }];
 });
 
-const leaveTimeline = (leave, logs) => {
+const cycleEvents = (leave, logs, includeApplication) => {
   const modified = logs.filter((log) => editActions.includes(log.action));
   const decision = logs.find((log) => decisionActions.includes(log.action));
   const revocation = logs.find((log) => revokeActions.includes(log.action));
@@ -73,12 +73,13 @@ const leaveTimeline = (leave, logs) => {
   const firstEdit = modified.find((log) => log.action === 'leave.edit')?.meta?.previous;
   const firstChange = modified[0]?.meta;
   const approved = {
-    ...snapshot(firstEdit || leave),
+    ...snapshot({ ...(firstEdit || leave), ...decision?.meta }),
     days: decision?.meta?.days ?? firstChange?.previous?.days ?? firstChange?.previousDays ?? leave.days,
     paid: decision?.meta?.paid ?? firstChange?.previous?.paid ?? firstChange?.paid ?? isPaid(leave),
   };
-  const original = leave.originalRequest?.capturedAt ? snapshot(leave.originalRequest) : approved;
-  const events = [{ kind: 'applied', at: leave.createdAt, details: original }];
+  const application = leave.originalRequest?.capturedAt ? snapshot(leave.originalRequest) : approved;
+  const original = decision?.meta?.originalRequest || (includeApplication ? application : null);
+  const events = includeApplication ? [{ kind: 'applied', at: leave.createdAt, details: application }] : [];
 
   if (leave.status === 'approved' || leave.status === 'revoked') {
     events.push({
@@ -88,8 +89,8 @@ const leaveTimeline = (leave, logs) => {
       details: approved,
       balanceChange: decision?.meta?.deductedDays ?? units(approved),
       modified: Boolean(leave.modifiedOnApproval),
-      changes: leave.modifiedOnApproval ? changesBetween(original, approved) : [],
-      note: leave.modifiedOnApproval ? leave.modificationNote : (decision?.meta?.hrNote ?? firstEdit?.hrNote ?? leave.hrNote),
+      changes: leave.modifiedOnApproval ? (decision?.meta?.modifications ?? (original ? changesBetween(original, approved) : [])) : [],
+      note: leave.modifiedOnApproval ? (decision?.meta?.modificationNote ?? leave.modificationNote) : (decision?.meta?.hrNote ?? firstEdit?.hrNote ?? leave.hrNote),
     });
   } else if (leave.status === 'rejected') {
     events.push({
@@ -123,6 +124,27 @@ const leaveTimeline = (leave, logs) => {
       balanceChange: -(revocation?.meta?.restored ?? units(leave)),
     });
   }
+  return events;
+};
+
+const leaveTimeline = (leave, logs) => {
+  const archives = leave.reopenHistory || [];
+  const cycles = [...archives.map((archive) => ({ ...archive, status: 'revoked' })), leave];
+  const cycleLogs = cycles.map(() => []);
+  for (const log of logs) {
+    // A decision or revocation can be logged after its downstream sync completes.
+    const at = new Date(log.meta?.decidedAt ?? log.meta?.revokedAt ?? log.createdAt);
+    const index = archives.findIndex((archive) => at < new Date(archive.reopenedAt));
+    cycleLogs[index === -1 ? archives.length : index].push(log);
+  }
+
+  const events = cycles.flatMap((cycle, index) => {
+    const history = cycleEvents({ ...cycle, createdAt: leave.createdAt, originalRequest: leave.originalRequest }, cycleLogs[index], index === 0);
+    if (index < archives.length) {
+      history.push({ kind: 'reopened', at: cycle.reopenedAt, actor: cycle.reopenedBy?.name, note: cycle.note });
+    }
+    return history;
+  });
   return {
     _id: leave._id, status: leave.status, reason: leave.reason, ...snapshot(leave),
     events: events.sort((a, b) => a.at && b.at ? new Date(a.at) - new Date(b.at) : 0),
@@ -142,8 +164,8 @@ const employeeTimeline = asyncHandler(async (req, res) => {
     throw new Error('Employee not found');
   }
   const leaves = await Leave.find({ employee: employee._id })
-    .select('leaveType fromDate toDate days dayType status paid reason createdAt decidedAt decidedBy hrNote revokedAt revokedBy revokeReason originalRequest modifiedOnApproval modificationNote')
-    .populate('decidedBy revokedBy', 'name')
+    .select('leaveType fromDate toDate days dayType status paid reason createdAt decidedAt decidedBy hrNote revokedAt revokedBy revokeReason originalRequest modifiedOnApproval modificationNote reopenHistory')
+    .populate('decidedBy revokedBy reopenHistory.decidedBy reopenHistory.revokedBy reopenHistory.reopenedBy', 'name')
     .sort({ createdAt: -1, _id: -1 }).lean();
   const byLeave = new Map(leaves.map((leave) => [String(leave._id), []]));
   if (leaves.length > 0) {
