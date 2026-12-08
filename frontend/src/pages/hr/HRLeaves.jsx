@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import api from '../../api/axios';
 import Modal from '../../components/Modal.jsx';
 import { Loader, EmptyState } from '../../components/Loader.jsx';
@@ -6,6 +6,8 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { fmtDate, errMsg, authUrl } from '../../utils/helpers';
 import { subscribe } from '../../realtime';
+import EmployeeLeaveView from './EmployeeLeaveView.jsx';
+import { hasFilter, LeaveFilterControls, LeaveFilterHeader, matchesLeaveFilters } from './LeaveRequestFilters.jsx';
 
 // Phase 54 -- reused inside LeaveDetailsModal to display supporting docs.
 const fmtSize = (n) => {
@@ -18,13 +20,17 @@ const fmtSize = (n) => {
 export default function HRLeaves() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === 'super_admin';
+  const [view, setView] = useState('requests');
   const [items, setItems] = useState([]);
-  const [filter, setFilter] = useState('pending');
+  const [filters, setFilters] = useState({ status: 'pending' });
+  const [openFilter, setOpenFilter] = useState(null);
   // Super Admin sees three tabs: All / Employees / HR.  Default to "all"
   // so legacy leaves (whose employee role couldn't be populated for some
   // reason) are never accidentally hidden.
   const [audience, setAudience] = useState('all');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const currentLoad = useRef(null);
   // Leave whose full details are being viewed (employee reason +
   // HR note + revoke reason are all rendered in full here so long
   // remarks aren't lost behind a CSS truncate).
@@ -36,29 +42,35 @@ export default function HRLeaves() {
   const [holidaySet, setHolidaySet] = useState(() => new Set());
   const toast = useToast();
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    currentLoad.current?.abort();
+    const controller = new AbortController();
+    currentLoad.current = controller;
     setLoading(true);
-    const params = {};
-    if (filter) params.status = filter;
-    // Only forward audience if it's not 'all' so the backend returns everything.
-    if (isSuperAdmin && audience && audience !== 'all') params.audience = audience;
-    const [{ data }, holidays] = await Promise.all([
-      api.get('/leaves', { params }),
-      api.get('/holidays').then((r) => r.data).catch(() => []),
-    ]);
-    setItems(data);
-    setHolidaySet(new Set((holidays || []).map((h) => String(h.date).slice(0, 10))));
-    setLoading(false);
-  };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, audience]);
-  // Phase 47 -- new leave application or a decision made on another
-  // tab refreshes the list immediately.
+    setLoadError('');
+    try {
+      const params = isSuperAdmin && audience !== 'all' ? { audience } : {};
+      const [{ data }, holidays] = await Promise.all([
+        api.get('/leaves', { params, signal: controller.signal }),
+        api.get('/holidays', { signal: controller.signal }).then((response) => response.data).catch(() => []),
+      ]);
+      if (controller.signal.aborted) return;
+      setItems(data);
+      setHolidaySet(new Set(holidays.map((holiday) => String(holiday.date).slice(0, 10))));
+    } catch (err) {
+      if (!controller.signal.aborted) setLoadError(errMsg(err));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [audience, isSuperAdmin]);
+
   useEffect(() => {
-    const u1 = subscribe('leave:applied',  load);
+    if (view !== 'requests') return undefined;
+    load();
+    const u1 = subscribe('leave:applied', load);
     const u2 = subscribe('leave:decision', load);
-    return () => { u1(); u2(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter, audience]);
+    return () => { currentLoad.current?.abort(); u1(); u2(); };
+  }, [load, view]);
 
   // Phase 77 -- pending-row edit state.  `pendingEdits[leaveId]`
   // holds the tentative { leaveType, fromDate, toDate } HR is
@@ -193,51 +205,79 @@ export default function HRLeaves() {
     } catch (err) { toast.error(errMsg(err)); }
   };
 
+  const employees = [...new Map(items.filter((leave) => leave.employee?._id)
+    .map(({ employee }) => [employee._id, employee])).values()]
+    .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  const visible = items.filter((leave) => matchesLeaveFilters(leave, filters));
+  const renderFilterHeader = (field) => (
+    <LeaveFilterHeader field={field} open={openFilter === field} value={filters[field]}
+      onToggle={() => setOpenFilter((current) => current === field ? null : field)} />
+  );
+
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center flex-wrap gap-2">
         <h1 className="text-2xl font-bold">Leave Requests</h1>
-        <div className="flex gap-2 items-center">
+        <div className="flex flex-wrap gap-3 items-center">
+          <div className="flex rounded-lg border border-slate-200 p-0.5 text-xs dark:border-slate-700" role="group" aria-label="Leave view">
+            {[['requests', 'Requests'], ['employees', 'Employee View']].map(([value, label]) => (
+              <button key={value} type="button" onClick={() => setView(value)} aria-pressed={view === value}
+                className={`rounded-md px-3 py-1.5 ${view === value ? 'bg-brand-600 text-white' : 'text-slate-600'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
           {isSuperAdmin && (
             <div className="flex bg-slate-100 rounded-lg p-0.5 text-xs">
               <button
-                onClick={() => setAudience('all')}
+                onClick={() => { setAudience('all'); setFilters((current) => ({ ...current, employee: '' })); }}
                 className={`px-3 py-1.5 rounded-md ${audience === 'all' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600'}`}
               >All</button>
               <button
-                onClick={() => setAudience('employee')}
+                onClick={() => { setAudience('employee'); setFilters((current) => ({ ...current, employee: '' })); }}
                 className={`px-3 py-1.5 rounded-md ${audience === 'employee' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600'}`}
               >Employees</button>
               <button
-                onClick={() => setAudience('hr')}
+                onClick={() => { setAudience('hr'); setFilters((current) => ({ ...current, employee: '' })); }}
                 className={`px-3 py-1.5 rounded-md ${audience === 'hr' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600'}`}
               >HR</button>
             </div>
           )}
-          <select className="input max-w-[180px]" value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">All</option>
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
-            <option value="rejected">Rejected</option>
-            <option value="revoked">Revoked</option>
-          </select>
         </div>
       </div>
 
       {/* Phase 62 -- Leave Configuration.  Only HR / Super Admin see
           this card; changes take effect immediately via a shared
           server cache invalidation. */}
-      <LeaveConfigCard />
+      <div hidden={view !== 'requests'}><LeaveConfigCard /></div>
 
+      {view === 'employees' ? <EmployeeLeaveView key={audience} audience={audience} /> : <>
+      {Object.values(filters).some(hasFilter) && (
+        <div className="flex justify-end">
+          <button type="button" className="btn-ghost text-xs" onClick={() => { setFilters({}); setOpenFilter(null); }}>Clear filters</button>
+        </div>
+      )}
       <div className="card overflow-x-auto">
-        {loading ? <Loader /> :
-          items.length === 0 ? <EmptyState title="No leave requests" /> :
           <table className="table">
-            <thead><tr>
-              <th>Employee</th><th>Applied</th><th>Type</th><th>From</th><th>To</th><th>Days</th><th>Reason</th><th>Status</th><th></th>
-            </tr></thead>
+            <thead>
+              <tr>
+                {['employee', 'applied', 'type', 'from', 'to'].map((field) => <Fragment key={field}>{renderFilterHeader(field)}</Fragment>)}
+                <th scope="col">Days</th><th scope="col">Reason</th>{renderFilterHeader('status')}
+                <th scope="col"><span className="sr-only">Actions</span></th>
+              </tr>
+              {openFilter && (
+                <tr><td colSpan={9} className="border-b border-slate-200 dark:border-slate-700">
+                  <LeaveFilterControls field={openFilter} value={filters[openFilter]} employees={employees}
+                    onChange={(value) => setFilters((current) => ({ ...current, [openFilter]: value }))}
+                    onClose={() => setOpenFilter(null)} />
+                </td></tr>
+              )}
+            </thead>
             <tbody>
-              {items.map((lv) => (
+              {loading ? <tr><td colSpan={9}><Loader /></td></tr>
+                : loadError ? <tr><td colSpan={9} role="alert">{loadError} <button type="button" className="btn-ghost" onClick={load}>Retry</button></td></tr>
+                : visible.length === 0 ? <tr><td colSpan={9}><EmptyState title={items.length ? 'No leave requests match these filters' : 'No leave requests'} /></td></tr>
+                : visible.map((lv) => (
                 <tr key={lv._id}>
                   <td className="font-medium">
                     {lv.employee?.name}
@@ -373,8 +413,9 @@ export default function HRLeaves() {
                 </tr>
               ))}
             </tbody>
-          </table>}
+          </table>
       </div>
+      </>}
 
       {viewing && (
         <LeaveDetailsModal

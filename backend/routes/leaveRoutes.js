@@ -2,6 +2,7 @@ const router = require('express').Router();
 const multer = require('multer');
 const { protect, authorize, requireRoleOrFeature } = require('../middleware/auth');
 const c = require('../controllers/leaveController');
+const history = require('../controllers/leaveHistoryController');
 // Phase 54 -- supporting documents (medical certs, wedding invites,
 // etc.).  Lives in its own controller + collection so the existing
 // leave workflow, balances, and notifications are untouched.
@@ -40,6 +41,8 @@ router.get('/mine', c.myLeaves);
 router.post('/', c.apply);
 
 router.get('/', gate, c.listAll);
+router.get('/employee-summary', gate, history.employeeSummary);
+router.get('/employees/:employeeId/timeline', gate, history.employeeTimeline);
 router.get('/calendar', gate, c.calendar);
 router.patch('/:id/decision', gate, c.decide);
 router.post('/:id/revoke',    gate, c.revoke);

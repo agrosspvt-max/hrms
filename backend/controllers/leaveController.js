@@ -562,6 +562,7 @@ const decide = asyncHandler(async (req, res) => {
     targetLabel: `${requester?.role || 'user'} ${lv.fromDate.toISOString().slice(0, 10)} → ${lv.toDate.toISOString().slice(0, 10)}`,
     meta: {
       decision, paid: lv.paid, hrNote: hrNote || '',
+      days: lv.days, deductedDays: decision === 'approved' && lv.paid ? lv.days : 0,
       // Phase 77 -- always record the modification diff so the audit
       // log shows exactly what HR changed at approval time.
       modifiedOnApproval,
