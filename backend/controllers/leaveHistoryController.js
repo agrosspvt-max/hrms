@@ -1,5 +1,6 @@
 const asyncHandler = require('express-async-handler');
 const mongoose = require('mongoose');
+const Attendance = require('../models/Attendance');
 const AuditLog = require('../models/AuditLog');
 const Leave = require('../models/Leave');
 const User = require('../models/User');
@@ -14,6 +15,27 @@ const employeeScope = (user, audience) => {
 const isPaid = (leave) => leave.paid ?? paidFlagForLeaveType(leave.leaveType);
 const units = (leave) => isPaid(leave) ? (Number(leave.days) || 0) : 0;
 
+// Days HR marked Full / Half Paid in Attendance that no approved paid leave
+// covers.  `leaveDelta` on a manual row is exactly what that mark charges the
+// balance (utils/leaveAccounting keeps it at the uncovered part of the day),
+// so these days are paid leave the employee took without a leave request.
+const PAID_MARK_STATUSES = ['full_paid', 'half_paid'];
+const chargingMarkFilter = { source: 'manual', status: { $in: PAID_MARK_STATUSES }, leaveDelta: { $gt: 0 } };
+
+// How the balance adds up.  `adjustment` is whatever the stored `used`
+// carries beyond the records (a manual balance edit, an opening balance):
+// shown so Remaining always reconciles with the visible numbers.
+const balanceBreakdown = (leaveBalance, leavePaidDays, attendancePaidDays) => {
+  const allowance = leaveBalance?.yearlyAllowance ?? 12;
+  const used = leaveBalance?.used ?? 0;
+  const paidDays = round2(leavePaidDays + attendancePaidDays);
+  return {
+    allowance, used, remaining: round2(allowance - used),
+    leavePaidDays: round2(leavePaidDays), attendancePaidDays: round2(attendancePaidDays),
+    paidDays, adjustment: round2(used - paidDays),
+  };
+};
+
 const employeeSummary = asyncHandler(async (req, res) => {
   const employees = await User.find(employeeScope(req.user, req.query.audience))
     .select('name employeeId role status leaveBalance.yearlyAllowance leaveBalance.used')
@@ -26,19 +48,26 @@ const employeeSummary = asyncHandler(async (req, res) => {
       days: { $sum: '$days' },
     } },
   ]);
+  const marks = await Attendance.aggregate([
+    { $match: { employee: { $in: employees.map((employee) => employee._id) }, ...chargingMarkFilter } },
+    { $group: { _id: '$employee', days: { $sum: '$leaveDelta' } } },
+  ]);
   const byEmployee = new Map();
-  for (const { _id, days } of totals) {
-    if (!byEmployee.has(String(_id.employee))) byEmployee.set(String(_id.employee), {});
-    byEmployee.get(String(_id.employee))[_id.paid ? 'paidDays' : 'unpaidDays'] = round2(days);
-  }
+  const entry = (id) => {
+    if (!byEmployee.has(String(id))) byEmployee.set(String(id), { leavePaid: 0, unpaid: 0, attendancePaid: 0 });
+    return byEmployee.get(String(id));
+  };
+  for (const { _id, days } of totals) entry(_id.employee)[_id.paid ? 'leavePaid' : 'unpaid'] = days;
+  for (const { _id, days } of marks) entry(_id).attendancePaid = days;
 
-  res.json(employees.map(({ leaveBalance, ...employee }) => ({
-    ...employee,
-    remaining: round2((leaveBalance?.yearlyAllowance ?? 12) - (leaveBalance?.used ?? 0)),
-    paidDays: 0,
-    unpaidDays: 0,
-    ...byEmployee.get(String(employee._id)),
-  })));
+  res.json(employees.map(({ leaveBalance, ...employee }) => {
+    const t = byEmployee.get(String(employee._id)) || { leavePaid: 0, unpaid: 0, attendancePaid: 0 };
+    return {
+      ...employee,
+      ...balanceBreakdown(leaveBalance, t.leavePaid, t.attendancePaid),
+      unpaidDays: round2(t.unpaid),
+    };
+  }));
 });
 
 const decisionActions = ['leave.decide.employee', 'leave.decide.hr'];
@@ -158,7 +187,7 @@ const employeeTimeline = asyncHandler(async (req, res) => {
     throw new Error('Invalid employee');
   }
   const employee = await User.findOne({ _id: employeeId, ...employeeScope(req.user) })
-    .select('name employeeId').lean();
+    .select('name employeeId leaveBalance.yearlyAllowance leaveBalance.used').lean();
   if (!employee) {
     res.status(404);
     throw new Error('Employee not found');
@@ -175,7 +204,21 @@ const employeeTimeline = asyncHandler(async (req, res) => {
       .sort({ createdAt: 1, _id: 1 }).lean();
     for (const log of logs) byLeave.get(String(log.targetId)).push(log);
   }
-  res.json(leaves.map((leave) => leaveTimeline(leave, byLeave.get(String(leave._id)))));
+  const markRows = await Attendance.find({ employee: employee._id, ...chargingMarkFilter })
+    .select('date status leaveDelta note setBy updatedAt createdAt').populate('setBy', 'name')
+    .sort({ date: -1 }).lean();
+  const attendanceMarks = markRows.map((row) => ({
+    _id: row._id, date: row.date, status: row.status, days: round2(row.leaveDelta),
+    note: row.note || '', actor: row.setBy?.name || null, at: row.updatedAt || row.createdAt || null,
+  }));
+  const leavePaidDays = leaves.filter((leave) => leave.status === 'approved').reduce((sum, leave) => sum + units(leave), 0);
+  const attendancePaidDays = attendanceMarks.reduce((sum, mark) => sum + mark.days, 0);
+
+  res.json({
+    balance: balanceBreakdown(employee.leaveBalance, leavePaidDays, attendancePaidDays),
+    leaves: leaves.map((leave) => leaveTimeline(leave, byLeave.get(String(leave._id)))),
+    attendanceMarks,
+  });
 });
 
 module.exports = { employeeSummary, employeeTimeline };
