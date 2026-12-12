@@ -122,6 +122,12 @@ const oneDay = (E, over = {}) => leave(E, { fromDate: D('2026-12-11'), toDate: D
   assert.strictEqual(await used(E), 4, 'the holiday was never charged, so nothing comes back');
   ok('8  Present on a holiday inside the leave window -> used unchanged');
 
+  /* 9: a deleted employee's leave (populated employee: null) never breaks the list */
+  const orphan = { _id: oid(), employee: null, status: 'approved', paid: true, fromDate: D('2026-12-11'), toDate: D('2026-12-11'), days: 1 };
+  const m = await attendanceOverridesForLeaves([orphan, await Leave.findById(lv._id).lean()]);
+  assert.ok(!m.has(String(orphan._id)));
+  ok('9  a leave whose employee was deleted is skipped, the rest still load');
+
   console.log(`\n${n} passed`);
   process.exit(0);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

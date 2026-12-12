@@ -198,7 +198,10 @@ const attendanceOverridesForLeaves = async (leaves) => {
   const approved = (leaves || []).filter((lv) => lv && lv.status === 'approved');
   const byEmployee = new Map();
   for (const lv of approved) {
-    const id = String(lv.employee?._id || lv.employee);
+    // A deleted employee's leave populates to employee: null -- nothing to look up.
+    const ref = lv.employee?._id || lv.employee;
+    if (!ref) continue;
+    const id = String(ref);
     if (!byEmployee.has(id)) byEmployee.set(id, []);
     byEmployee.get(id).push(lv);
   }
