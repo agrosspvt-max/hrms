@@ -448,7 +448,6 @@ const bulkSetStatus = asyncHandler(async (req, res) => {
  * preview and the apply step can't drift apart.
  * ================================================================== */
 const Leave_for_bulk = require('../models/Leave');
-const Holiday_for_bulk = require('../models/Holiday');
 
 const _eachDay = function* (from, to) {
   for (let d = new Date(from); d <= to; d = new Date(d.getTime() + 86400000)) {
@@ -463,8 +462,10 @@ const _eachDay = function* (from, to) {
  */
 const _detectConflicts = async ({ employees, fromDay, toDay }) => {
   const empIds = employees.map((e) => e._id);
-  const holidays = await Holiday_for_bulk.find({ date: { $gte: fromDay, $lte: toDay } }).lean();
-  const holidayDays = new Set(holidays.map((h) => startOfDay(h.date).toISOString()));
+  // Holiday rows AND holiday Events (incl. yearly), as everywhere else.
+  const { holidayDaySet } = require('../services/eventOccurrences');
+  const holidayYmd = await holidayDaySet(fromDay, toDay);
+  const holidayDays = new Set([...holidayYmd].map((ymd) => new Date(`${ymd}T00:00:00.000Z`).toISOString()));
   const leaves = await Leave_for_bulk.find({
     employee: { $in: empIds },
     status: 'approved',

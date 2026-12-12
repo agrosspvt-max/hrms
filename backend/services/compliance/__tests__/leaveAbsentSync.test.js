@@ -29,8 +29,9 @@ const User       = require('../../../models/User');
 const Leave      = require('../../../models/Leave');
 const Attendance = require('../../../models/Attendance');
 const Holiday    = require('../../../models/Holiday');
+const Event      = require('../../../models/Event');      // holiday Events count as holidays too
 
-[User, Leave, Attendance, Holiday].forEach((m) => _stub.install(m));
+[User, Leave, Attendance, Holiday, Event].forEach((m) => _stub.install(m));
 
 const { syncAttendanceForLeave, clearAttendanceForLeave } = require('../../leaveAttendance');
 const { startOfDay } = require('../../../utils/dateHelpers');

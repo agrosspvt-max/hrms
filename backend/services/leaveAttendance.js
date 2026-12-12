@@ -30,7 +30,6 @@ const mongoose = require('mongoose');
 const Leave      = require('../models/Leave');
 const Attendance = require('../models/Attendance');
 const User       = require('../models/User');
-const Holiday    = require('../models/Holiday');
 const { startOfDay, addDays, formatYMD } = require('../utils/dateHelpers');
 
 /** Status the day should carry given the leave's day-type + paid flag. */
@@ -132,9 +131,12 @@ const syncAttendanceForLeave = async (lv, { repair = true } = {}) => {
   const from = startOfDay(lv.fromDate);
   const to   = startOfDay(lv.toDate);
 
-  // All holidays in the leave window so we can skip them in one go.
-  const holidays = await Holiday.find({ date: { $gte: from, $lte: to } }).select('date').lean();
-  const holidaySet = new Set(holidays.map((h) => formatYMD(h.date)));
+  // Every holiday in the leave window -- Holiday rows AND holiday Events
+  // (incl. yearly ones) -- the same set the leave's day count excludes, so a
+  // day the leave did not charge never gets a leave-linked attendance row
+  // (which would show as leave instead of the holiday).
+  const { holidayDaySet } = require('./eventOccurrences');
+  const holidaySet = await holidayDaySet(from, to);
 
   const status = statusForLeave(lv);
   const leaveDelta = unitsForLeave(lv);
@@ -261,7 +263,38 @@ const migrateApprovedLeaves = async () => {
   return { totalLeaves: approved.length, totalCreated, totalKept };
 };
 
+/**
+ * Leave-linked rows sitting on a day their leave does not cover as a working
+ * day (a holiday of any kind, or the employee's weekly off) -- written before
+ * syncAttendanceForLeave used the full holiday set.  Preview by default;
+ * `apply` releases each one (restores a superseded manual mark, else deletes).
+ * Touches only source='leave' rows: balances are never involved.
+ */
+const releaseLeaveRowsOnNonWorkingDays = async ({ apply = false, employee = null } = {}) => {
+  const { holidayDaySet } = require('./eventOccurrences');
+  const q = { source: 'leave', ...(employee ? { employee } : {}) };
+  const rows = await Attendance.find(q).select('employee date status leaveId supersededManual').sort({ date: 1 });
+  if (!rows.length) return [];
+  const holidays = await holidayDaySet(rows[0].date, rows[rows.length - 1].date);
+  const offs = new Map();
+  const found = [];
+  for (const row of rows) {
+    const key = String(row.employee);
+    if (!offs.has(key)) {
+      const u = await User.findById(row.employee).select('weeklyOff').lean();
+      offs.set(key, Array.isArray(u?.weeklyOff) && u.weeklyOff.length ? u.weeklyOff : [0]);
+    }
+    const day = formatYMD(row.date);
+    const reason = holidays.has(day) ? 'holiday' : offs.get(key).includes(new Date(row.date).getUTCDay()) ? 'weekly_off' : null;
+    if (!reason) continue;
+    const result = apply ? await _releaseRow(row) : null;
+    found.push({ employee: key, date: day, status: row.status, reason, result });
+  }
+  return found;
+};
+
 module.exports = {
+  releaseLeaveRowsOnNonWorkingDays,
   syncAttendanceForLeave,
   clearAttendanceForLeave,
   migrateApprovedLeaves,

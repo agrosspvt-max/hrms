@@ -414,7 +414,13 @@ const deriveAttendance = async (employee, from, to) => {
     let status;
     let holidayName;
 
-    if (record) {
+    // A leave-linked row never outranks a holiday or weekly off: the leave's
+    // day count already skips those days, so such a row is stale (written
+    // before the day became a holiday, or by older sync code).  Manual and
+    // auto rows still win -- HR may deliberately record work on a holiday.
+    const staleLeaveRow = record && record.source === 'leave'
+      && (isWeeklyOff(employee, day) || holidayMap.has(iso));
+    if (record && !staleLeaveRow) {
       status = record.status; // manual / auto override wins
     } else if (isWeeklyOff(employee, day)) {
       status = 'weekly_off';
