@@ -6,6 +6,7 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { fmtDate, errMsg, authUrl } from '../../utils/helpers';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { subscribe } from '../../realtime';
+import { LeaveOverrideBadge, LeaveOverrideNote, isFullyOverridden } from '../../components/LeaveOverride.jsx';
 
 // Phase 54 -- supporting document constraints, mirrored from the
 // backend's leaveAttachmentController.  10 MB per file per the spec.
@@ -160,15 +161,18 @@ export default function MyLeaves() {
                         {lv.status === 'pending' && <span className="badge-amber">Pending</span>}
                         {/* Yellow badge for Approved-with-modifications so
                             the employee immediately notices the delta. */}
-                        {lv.status === 'approved' && lv.modifiedOnApproval && (
+                        {isFullyOverridden(lv) && <LeaveOverrideBadge override={lv.attendanceOverride} />}
+                        {lv.status === 'approved' && !isFullyOverridden(lv) && lv.modifiedOnApproval && (
                           <span className="badge-amber" title="HR modified your request before approval. See the details below.">
                             Approved (Modified)
                           </span>
                         )}
-                        {lv.status === 'approved' && !lv.modifiedOnApproval && (
+                        {lv.status === 'approved' && !isFullyOverridden(lv) && !lv.modifiedOnApproval && (
                           <span className={lv.paid ? 'badge-green' : 'badge-amber'}>{lv.paid ? 'Approved' : 'Approved (Unpaid)'}</span>
                         )}
                         {lv.status === 'rejected' && <span className="badge-red">Rejected</span>}
+                        {lv.status === 'revoked' && <span className="badge-gray">Revoked</span>}
+                        {lv.status === 'approved' && <LeaveOverrideNote override={lv.attendanceOverride} className="mt-1 max-w-[14rem]" />}
                       </td>
                       <td className="text-slate-500">{lv.hrNote || lv.reason}</td>
                       <td>

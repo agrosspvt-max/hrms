@@ -125,6 +125,9 @@ const setStatus = asyncHandler(async (req, res) => {
       note: note || '',
       setBy: req.user._id,
       leaveDelta: overrideDelta,
+      // A manual mark is HR's own record: no longer the leave's row.
+      leaveId: null,
+      supersededManual: null,
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
@@ -304,6 +307,17 @@ const clearStatus = asyncHandler(async (req, res) => {
 
   await existing.deleteOne();
 
+  // An approved leave covering the day takes it back (re-creates its own
+  // attendance row), so the day shows the leave again instead of Absent.
+  try {
+    const Leave = require('../models/Leave');
+    const { syncAttendanceForLeave } = require('../services/leaveAttendance');
+    const covering = await Leave.find({
+      employee: employee._id, status: 'approved', fromDate: { $lte: day }, toDate: { $gte: day },
+    });
+    for (const lv of covering) await syncAttendanceForLeave(lv);
+  } catch (e) { console.error('[attendance] leave re-sync after clear failed:', e.message); }
+
   // The status the day will now show once the override is gone.
   const revertedStatus = await effectiveStatusForDay(employee, day);
 
@@ -386,6 +400,8 @@ const bulkSetStatus = asyncHandler(async (req, res) => {
           note: note || '',
           setBy: req.user._id,
           leaveDelta: overrideDelta,
+          leaveId: null,
+          supersededManual: null,
         },
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );
@@ -610,6 +626,7 @@ const bulkRangeApply = asyncHandler(async (req, res) => {
           employee: employee._id, date: day,
           status: body.status, source: 'manual',
           note: note || '', setBy: req.user._id, leaveDelta: overrideDelta,
+          leaveId: null, supersededManual: null,
         },
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );

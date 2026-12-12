@@ -8,6 +8,7 @@ import { fmtDate, errMsg, authUrl } from '../../utils/helpers';
 import { subscribe } from '../../realtime';
 import EmployeeLeaveView from './EmployeeLeaveView.jsx';
 import { hasFilter, LeaveFilterControls, LeaveFilterHeader, matchesLeaveFilters } from './LeaveRequestFilters.jsx';
+import { LeaveOverrideBadge, LeaveOverrideNote, isFullyOverridden } from '../../components/LeaveOverride.jsx';
 
 // Phase 54 -- reused inside LeaveDetailsModal to display supporting docs.
 const fmtSize = (n) => {
@@ -193,15 +194,17 @@ export default function HRLeaves() {
    * restores the exact balance and audit-logs the revocation.
    */
   const revoke = async (lv) => {
+    // Days HR already marked Present / Unpaid in Attendance were given back then.
+    const restoring = lv.paid ? (lv.attendanceOverride ? lv.attendanceOverride.chargedDays : lv.days) : 0;
     const ok = window.confirm(
       `Are you sure you want to revoke this approved leave for ${lv.employee?.name || 'this employee'}?\n` +
-      `This will restore the employee's leave balance by ${lv.days} day(s).`,
+      `This will restore the employee's leave balance by ${restoring} day(s).`,
     );
     if (!ok) return;
     const reason = window.prompt('Reason for revoking this leave (optional):', '') || '';
     try {
       await api.post(`/leaves/${lv._id}/revoke`, { reason: reason.trim() });
-      toast.success(`Leave revoked.${lv.paid ? ` ${lv.days} day(s) restored.` : ''}`);
+      toast.success(`Leave revoked.${lv.paid ? ` ${restoring} day(s) restored.` : ''}`);
       load();
     } catch (err) { toast.error(errMsg(err)); }
   };
@@ -396,14 +399,16 @@ export default function HRLeaves() {
                     {lv.status === 'pending' && <span className="badge-amber">Pending</span>}
                     {/* Phase 77 -- yellow badge when the approval
                         differed from what the employee requested. */}
-                    {lv.status === 'approved' && lv.modifiedOnApproval && (
+                    {isFullyOverridden(lv) && <LeaveOverrideBadge override={lv.attendanceOverride} />}
+                    {lv.status === 'approved' && !isFullyOverridden(lv) && lv.modifiedOnApproval && (
                       <span className="badge-amber" title="HR modified this request before approval.">Approved (Modified)</span>
                     )}
-                    {lv.status === 'approved' && !lv.modifiedOnApproval && (
+                    {lv.status === 'approved' && !isFullyOverridden(lv) && !lv.modifiedOnApproval && (
                       <span className={lv.paid ? 'badge-green' : 'badge-amber'}>{lv.paid ? 'Approved' : 'Approved (Unpaid)'}</span>
                     )}
                     {lv.status === 'rejected' && <span className="badge-red">Rejected</span>}
                     {lv.status === 'revoked'  && <span className="badge-gray">Revoked</span>}
+                    {lv.status === 'approved' && <LeaveOverrideNote override={lv.attendanceOverride} className="mt-1 max-w-[14rem]" />}
                   </td>
                   <td className="text-right whitespace-nowrap">
                     <button className="btn-ghost" onClick={() => setViewing(lv)} title="View full leave details">View</button>
@@ -414,7 +419,7 @@ export default function HRLeaves() {
                     {lv.status === 'approved' && (
                       <button
                         className="btn-ghost text-red-600"
-                        title={`Restore ${lv.days} day(s) to the employee's balance.`}
+                        title={`Restore ${lv.paid ? (lv.attendanceOverride ? lv.attendanceOverride.chargedDays : lv.days) : 0} day(s) to the employee's balance.`}
                         onClick={() => revoke(lv)}
                       >
                         Revoke
@@ -644,9 +649,11 @@ function LeaveDetailsModal({ lv, onClose }) {
             <div className="text-[11px] uppercase tracking-wide text-slate-500">Status</div>
             <div>
               {lv.status === 'pending'  && <span className="badge-amber">Pending</span>}
-              {lv.status === 'approved' && <span className={lv.paid ? 'badge-green' : 'badge-amber'}>{lv.paid ? 'Approved' : 'Approved (Unpaid)'}</span>}
+              {isFullyOverridden(lv) && <LeaveOverrideBadge override={lv.attendanceOverride} />}
+              {lv.status === 'approved' && !isFullyOverridden(lv) && <span className={lv.paid ? 'badge-green' : 'badge-amber'}>{lv.paid ? 'Approved' : 'Approved (Unpaid)'}</span>}
               {lv.status === 'rejected' && <span className="badge-red">Rejected</span>}
               {lv.status === 'revoked'  && <span className="badge-gray">Revoked</span>}
+              {lv.status === 'approved' && <LeaveOverrideNote override={lv.attendanceOverride} className="mt-1" />}
             </div>
           </div>
         </div>

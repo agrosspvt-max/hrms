@@ -8,9 +8,12 @@
  *     that day was approved            -> the day was charged twice.
  *   - the leave was approved, HR marked the day, THEN the leave was revoked
  *                                       -> the still-marked day was charged 0.
+ *   - the leave was approved, THEN HR marked the day Present / Unpaid / Absent
+ *                                       -> the leave kept charging a day the
+ *                                          employee worked (or was not paid for).
  * This applies the same rule the live code now uses to every manual
- * paid-leave attendance mark: a mark charges only what approved paid leave
- * does not already cover for that day.
+ * attendance mark: a mark carries units(status) minus what approved paid
+ * leave covers for that day (negative = the day goes back to the balance).
  *
  *   node scripts/reconcileLeaveDoubleCounts.js                  # preview, all employees
  *   node scripts/reconcileLeaveDoubleCounts.js --employee AMI0073
@@ -40,9 +43,9 @@ const ymd = (d) => new Date(d).toISOString().slice(0, 10);
 
   let affected = 0; let totalDown = 0; let totalUp = 0;
   for (const u of users) {
-    // Only employees with manual paid-leave marks can be affected.
+    // Only employees with manual marks can be affected.
     const span = await Attendance.aggregate([
-      { $match: { employee: u._id, source: 'manual', status: { $in: ['full_paid', 'half_paid'] } } },
+      { $match: { employee: u._id, source: 'manual' } },
       { $group: { _id: null, from: { $min: '$date' }, to: { $max: '$date' } } },
     ]);
     if (!span.length) continue;
@@ -58,8 +61,8 @@ const ymd = (d) => new Date(d).toISOString().slice(0, 10);
     console.log(`${u.employeeId}  ${u.name}`);
     console.log(`  used ${before} -> ${after}   remaining ${round2(allowance - before)} -> ${round2(allowance - after)}`);
     for (const x of r.rows) {
-      const kind = x.to < x.from ? 'double-charged, refund' : 'uncharged, charge';
-      console.log(`    ${ymd(x.date)} ${x.status.padEnd(9)} ${x.from} -> ${x.to}  (${kind} ${Math.abs(round2(x.to - x.from))})`);
+      const kind = x.to < x.from ? 'refund' : 'charge';
+      console.log(`    ${ymd(x.date)} ${x.status.padEnd(11)} ${x.from} -> ${x.to}  (${kind} ${Math.abs(round2(x.to - x.from))})`);
     }
     if (APPLY) {
       await AuditLog.create({

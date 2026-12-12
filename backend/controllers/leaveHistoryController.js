@@ -4,7 +4,7 @@ const Attendance = require('../models/Attendance');
 const AuditLog = require('../models/AuditLog');
 const Leave = require('../models/Leave');
 const User = require('../models/User');
-const { paidFlagForLeaveType, round2 } = require('../utils/leaveAccounting');
+const { paidFlagForLeaveType, round2, attendanceOverridesForLeaves } = require('../utils/leaveAccounting');
 
 const employeeScope = (user, audience) => {
   if (user.role !== 'super_admin' || audience === 'employee') return { role: 'employee' };
@@ -21,17 +21,22 @@ const units = (leave) => isPaid(leave) ? (Number(leave.days) || 0) : 0;
 // so these days are paid leave the employee took without a leave request.
 const PAID_MARK_STATUSES = ['full_paid', 'half_paid'];
 const chargingMarkFilter = { source: 'manual', status: { $in: PAID_MARK_STATUSES }, leaveDelta: { $gt: 0 } };
+// Days an approved paid leave covered that HR then marked Present / Unpaid /
+// Absent (or Half Paid on a full-day leave): the negative leaveDelta is what
+// went back to the balance.
+const restoringMarkFilter = { source: 'manual', leaveDelta: { $lt: 0 } };
 
 // How the balance adds up.  `adjustment` is whatever the stored `used`
 // carries beyond the records (a manual balance edit, an opening balance):
 // shown so Remaining always reconciles with the visible numbers.
-const balanceBreakdown = (leaveBalance, leavePaidDays, attendancePaidDays) => {
+const balanceBreakdown = (leaveBalance, leavePaidDays, attendancePaidDays, attendanceRestoredDays = 0) => {
   const allowance = leaveBalance?.yearlyAllowance ?? 12;
   const used = leaveBalance?.used ?? 0;
-  const paidDays = round2(leavePaidDays + attendancePaidDays);
+  const paidDays = round2(leavePaidDays + attendancePaidDays - attendanceRestoredDays);
   return {
     allowance, used, remaining: round2(allowance - used),
     leavePaidDays: round2(leavePaidDays), attendancePaidDays: round2(attendancePaidDays),
+    attendanceRestoredDays: round2(attendanceRestoredDays),
     paidDays, adjustment: round2(used - paidDays),
   };
 };
@@ -52,19 +57,24 @@ const employeeSummary = asyncHandler(async (req, res) => {
     { $match: { employee: { $in: employees.map((employee) => employee._id) }, ...chargingMarkFilter } },
     { $group: { _id: '$employee', days: { $sum: '$leaveDelta' } } },
   ]);
+  const restoring = await Attendance.aggregate([
+    { $match: { employee: { $in: employees.map((employee) => employee._id) }, ...restoringMarkFilter } },
+    { $group: { _id: '$employee', days: { $sum: '$leaveDelta' } } },
+  ]);
   const byEmployee = new Map();
   const entry = (id) => {
-    if (!byEmployee.has(String(id))) byEmployee.set(String(id), { leavePaid: 0, unpaid: 0, attendancePaid: 0 });
+    if (!byEmployee.has(String(id))) byEmployee.set(String(id), { leavePaid: 0, unpaid: 0, attendancePaid: 0, restored: 0 });
     return byEmployee.get(String(id));
   };
   for (const { _id, days } of totals) entry(_id.employee)[_id.paid ? 'leavePaid' : 'unpaid'] = days;
   for (const { _id, days } of marks) entry(_id).attendancePaid = days;
+  for (const { _id, days } of restoring) entry(_id).restored = -days;
 
   res.json(employees.map(({ leaveBalance, ...employee }) => {
-    const t = byEmployee.get(String(employee._id)) || { leavePaid: 0, unpaid: 0, attendancePaid: 0 };
+    const t = byEmployee.get(String(employee._id)) || { leavePaid: 0, unpaid: 0, attendancePaid: 0, restored: 0 };
     return {
       ...employee,
-      ...balanceBreakdown(leaveBalance, t.leavePaid, t.attendancePaid),
+      ...balanceBreakdown(leaveBalance, t.leavePaid, t.attendancePaid, t.restored),
       unpaidDays: round2(t.unpaid),
     };
   }));
@@ -156,7 +166,7 @@ const cycleEvents = (leave, logs, includeApplication) => {
   return events;
 };
 
-const leaveTimeline = (leave, logs) => {
+const leaveTimeline = (leave, logs, override) => {
   const archives = leave.reopenHistory || [];
   const cycles = [...archives.map((archive) => ({ ...archive, status: 'revoked' })), leave];
   const cycleLogs = cycles.map(() => []);
@@ -174,8 +184,15 @@ const leaveTimeline = (leave, logs) => {
     }
     return history;
   });
+  for (const day of override?.days || []) {
+    events.push({
+      kind: 'attendance', at: day.at, actor: day.actor, date: day.date, label: day.label,
+      balanceChange: -day.restored, note: day.note,
+    });
+  }
   return {
     _id: leave._id, status: leave.status, reason: leave.reason, ...snapshot(leave),
+    attendanceOverride: override || null,
     events: events.sort((a, b) => a.at && b.at ? new Date(a.at) - new Date(b.at) : 0),
   };
 };
@@ -213,10 +230,13 @@ const employeeTimeline = asyncHandler(async (req, res) => {
   }));
   const leavePaidDays = leaves.filter((leave) => leave.status === 'approved').reduce((sum, leave) => sum + units(leave), 0);
   const attendancePaidDays = attendanceMarks.reduce((sum, mark) => sum + mark.days, 0);
+  const restoring = await Attendance.find({ employee: employee._id, ...restoringMarkFilter }).select('leaveDelta').lean();
+  const attendanceRestoredDays = -restoring.reduce((sum, row) => sum + (Number(row.leaveDelta) || 0), 0);
+  const overrides = await attendanceOverridesForLeaves(leaves.map((leave) => ({ ...leave, employee: employee._id })));
 
   res.json({
-    balance: balanceBreakdown(employee.leaveBalance, leavePaidDays, attendancePaidDays),
-    leaves: leaves.map((leave) => leaveTimeline(leave, byLeave.get(String(leave._id)))),
+    balance: balanceBreakdown(employee.leaveBalance, leavePaidDays, attendancePaidDays, attendanceRestoredDays),
+    leaves: leaves.map((leave) => leaveTimeline(leave, byLeave.get(String(leave._id)), overrides.get(String(leave._id)))),
     attendanceMarks,
   });
 });

@@ -4,6 +4,7 @@ import { EmptyState, Loader } from '../../components/Loader.jsx';
 import Modal from '../../components/Modal.jsx';
 import { errMsg, fmtDate } from '../../utils/helpers';
 import { subscribe } from '../../realtime';
+import { LeaveOverrideBadge, isFullyOverridden } from '../../components/LeaveOverride.jsx';
 
 const eventLabels = {
   applied: 'Applied',
@@ -13,6 +14,7 @@ const eventLabels = {
   holiday: 'Recalculated after calendar change',
   revoked: 'Revoked',
   reopened: 'Reopened for review',
+  attendance: 'Changed in Attendance',
 };
 const fieldLabels = {
   leaveType: 'Leave type', fromDate: 'Start date', toDate: 'End date',
@@ -162,9 +164,11 @@ function LeaveTimeline({ employee, version, onClose }) {
                       {leaveDate(leave.fromDate)} – {leaveDate(leave.toDate)} · {dayCount(leave.days)} day(s)
                     </div>
                   </div>
-                  <span className={leave.status === 'approved' ? 'badge-green' : leave.status === 'pending' ? 'badge-amber' : 'badge-gray'}>
-                    {capitalize(leave.status)}
-                  </span>
+                  {isFullyOverridden(leave) ? <LeaveOverrideBadge override={leave.attendanceOverride} /> : (
+                    <span className={leave.status === 'approved' ? 'badge-green' : leave.status === 'pending' ? 'badge-amber' : 'badge-gray'}>
+                      {capitalize(leave.status)}
+                    </span>
+                  )}
                 </div>
                 {leave.reason && <p className="px-4 pt-3 text-sm text-slate-600">{leave.reason}</p>}
                 <ol className="mx-5 my-4 space-y-4 border-l border-slate-200 pl-4 dark:border-slate-700">
@@ -183,6 +187,8 @@ function BalanceSummary({ balance }) {
     ['Yearly allowance', balance.allowance, ''],
     ['Approved paid leave', balance.leavePaidDays, '−'],
     ['Marked paid in Attendance', balance.attendancePaidDays, '−'],
+    ...(balance.attendanceRestoredDays > 0
+      ? [['Leave days marked Present / Unpaid in Attendance', balance.attendanceRestoredDays, '+']] : []),
   ];
   return (
     <section className="rounded-xl border border-slate-200 p-3 dark:border-slate-700" aria-label="How the remaining balance adds up">
@@ -253,12 +259,18 @@ function TimelineEvent({ event }) {
     <li className="relative text-sm">
       <span aria-hidden="true" className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-brand-500" />
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <strong className="text-slate-800">{eventLabels[event.kind]}{event.modified ? ' with modifications' : ''}</strong>
+        <strong className="text-slate-800">
+          {event.kind === 'attendance' ? `Marked ${event.label} in Attendance` : eventLabels[event.kind]}
+          {event.modified ? ' with modifications' : ''}
+        </strong>
         <span className="text-xs text-slate-500">
           {event.at ? `${fmtDate(event.at)} · ${new Date(event.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'Date unavailable'}
         </span>
       </div>
       {event.actor && <p className="text-xs text-slate-500">By {event.actor}</p>}
+      {event.kind === 'attendance' && event.date && (
+        <p className="text-xs text-slate-600">Leave day {leaveDate(event.date)} is no longer charged as leave</p>
+      )}
       {event.details && (
         <p className="text-xs text-slate-600">
           {capitalize(event.details.leaveType)} · {leaveDate(event.details.fromDate)} – {leaveDate(event.details.toDate)}

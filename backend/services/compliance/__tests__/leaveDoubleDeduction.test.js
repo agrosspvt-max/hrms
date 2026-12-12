@@ -85,12 +85,14 @@ const used = async (E) => (await User.findById(E._id)).leaveBalance.used;
   _stub.reset(); H = await hr(); E = await emp();
   await mark(H, E, '2026-11-30', 'half_paid');
   lv = await leave(E, { fromDate: D('2026-11-30'), toDate: D('2026-11-30'), days: 1 }); await approve(H, lv);
-  assert.strictEqual(await used(E), 1);
+  // The Half Paid mark stays on the day (attendance + salary show half), so the
+  // balance charges what the mark says: 0.5, not the leave's full day.
+  assert.strictEqual(await used(E), 0.5);
   const E2 = await emp();
   await mark(H, E2, '2026-11-30', 'full_paid');
   const lv2 = await leave(E2, { fromDate: D('2026-11-30'), toDate: D('2026-11-30'), days: 0.5, dayType: 'half' }); await approve(H, lv2);
   assert.strictEqual(await used(E2), 1, 'half from the leave + the uncovered half from the mark');
-  ok('6  mixed half/full: a day never costs more than its largest claim (1 and 1)');
+  ok('6  mixed half/full: the attendance mark decides the day (0.5 under a full-day leave; 1 over a half-day leave)');
 
   /* 7: editing the leave shorter -> days it no longer covers charge via their marks */
   _stub.reset(); H = await hr(); E = await emp();

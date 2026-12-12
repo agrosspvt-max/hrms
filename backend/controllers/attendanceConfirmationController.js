@@ -528,6 +528,8 @@ const _applyReviewAction = async ({ req, employeeId, day, action, remarks, via }
       note: remarks || `Attendance Review: ${action}`,
       setBy: req.user._id,
       leaveDelta: overrideDelta,
+      leaveId: null,
+      supersededManual: null,
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );

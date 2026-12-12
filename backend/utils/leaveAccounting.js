@@ -51,10 +51,27 @@ const approvedPaidLeaveUnitsForDay = async (employeeId, day) => {
     fromDate: { $lte: d },
     toDate: { $gte: d },
   }).select('dayType');
+  if (leaves.length === 0) return 0;
+
+  // A holiday or weekly off inside the leave window was never charged by the
+  // leave (effectiveLeaveDays skips it), so the leave covers nothing there.
+  if (await isNonWorkingDay(employeeId, d)) return 0;
 
   let units = 0;
   for (const lv of leaves) units += lv.dayType === 'half' ? 0.5 : 1;
   return Math.min(units, 1);
+};
+
+/** The employee's weekly off or a company holiday (Holiday list or holiday Event). */
+const isNonWorkingDay = async (employeeId, day) => {
+  const User = require('../models/User');
+  const { holidayDaySet } = require('../services/eventOccurrences');
+  const d = startOfDay(day);
+  const user = await User.findById(employeeId).select('weeklyOff').lean();
+  const weeklyOff = Array.isArray(user?.weeklyOff) && user.weeklyOff.length ? user.weeklyOff : [0];
+  if (weeklyOff.includes(d.getUTCDay())) return true;
+  const holidays = await holidayDaySet(d, d);
+  return holidays.has(d.toISOString().slice(0, 10));
 };
 
 /**
@@ -67,13 +84,19 @@ const approvedPaidLeaveUnitsForDay = async (employeeId, day) => {
  *
  * Returns { overrideDelta, balanceChange } where:
  *   - overrideDelta  = units this override itself is responsible for
- *                      (persist on Attendance.leaveDelta)
+ *                      (persist on Attendance.leaveDelta).  SIGNED: a mark
+ *                      that uses LESS of the day than the approved leave
+ *                      (Present, Unpaid, Absent, or Half Paid on a full-day
+ *                      leave) is negative -- the attendance mark is the
+ *                      record of what happened that day, so the leave stops
+ *                      charging the part the employee did not take as paid
+ *                      leave.  Clearing the mark charges it again.
  *   - balanceChange  = amount to add to leaveBalance.used right now
  *                      (overrideDelta minus what the prior override took)
  */
 const computeOverrideLeaveDelta = ({ targetUnits, approvalUnits, existingOverrideDelta = 0 }) => {
   // Only deduct the part of the target NOT already covered by an approval.
-  const overrideDelta = Math.max(0, round2(targetUnits - approvalUnits));
+  const overrideDelta = round2(targetUnits - approvalUnits);
   const balanceChange = round2(overrideDelta - existingOverrideDelta);
   return { overrideDelta, balanceChange };
 };
@@ -81,8 +104,8 @@ const computeOverrideLeaveDelta = ({ targetUnits, approvalUnits, existingOverrid
 const round2 = (n) => Math.round(n * 100) / 100;
 
 /**
- * Keep every MANUAL paid-leave attendance mark in [from, to] charging only the
- * part of its day that no approved paid leave covers -- the same rule the
+ * Keep every MANUAL attendance mark in [from, to] carrying exactly
+ * units(status) - approvedLeaveUnits (signed) -- the same rule the
  * attendance paths apply when a day is marked, re-applied after the LEAVE side
  * changes.  Without it the order of events decided the balance:
  *
@@ -103,12 +126,11 @@ const reconcileManualLeaveDeltas = async (employeeId, from, to, { apply = true }
   const out = { rows: [], change: 0 };
   if (!employeeId || !from || !to) return out;
 
-  // Only paid-leave marks: rows with any other status are left exactly as
-  // they are (leaveAttendance never disturbs a row's leave accounting).
+  // Every manual mark: a Present / Unpaid / Absent mark on an approved paid
+  // leave day gives that day back to the balance (negative delta).
   const marks = await Attendance.find({
     employee: employeeId,
     source: 'manual',
-    status: { $in: Object.keys(STATUS_LEAVE_UNITS) },
     date: { $gte: startOfDay(from), $lte: startOfDay(to) },
   }).select('date status leaveDelta');
 
@@ -116,7 +138,7 @@ const reconcileManualLeaveDeltas = async (employeeId, from, to, { apply = true }
     const current = Number(row.leaveDelta) || 0;
     // eslint-disable-next-line no-await-in-loop
     const covered = await approvedPaidLeaveUnitsForDay(employeeId, row.date);
-    const expected = Math.max(0, round2(leaveUnitsForStatus(row.status) - covered));
+    const expected = round2(leaveUnitsForStatus(row.status) - covered);
     if (expected === current) continue;
     if (apply) {
       // Only move the balance for a row this call really changed, so two
@@ -152,10 +174,79 @@ const reconcileManualLeaveDeltas = async (employeeId, from, to, { apply = true }
  */
 const paidFlagForLeaveType = (leaveType) => leaveType !== 'unpaid';
 
+// Statuses a manual mark can carry, as people read them.
+const STATUS_LABELS = Object.freeze({
+  present: 'Present', absent: 'Absent', weekly_off: 'Weekly off',
+  full_paid: 'Paid leave', half_paid: 'Half day (paid)',
+  full_unpaid: 'Unpaid', half_unpaid: 'Half day (unpaid)',
+});
+// An UNPAID leave never touches the balance; these marks still contradict it.
+const UNPAID_LEAVE_OVERRIDES = ['present', 'half_paid', 'full_paid'];
+
+/**
+ * For each APPROVED leave, the days HR later marked differently in Attendance
+ * (display only -- the balance is already right through leaveDelta).
+ *   paid leave   : manual marks in its window carrying a negative leaveDelta
+ *                  (the part of the day handed back to the balance)
+ *   unpaid leave : manual Present / Paid marks in its window
+ * Returns Map(leaveId -> { days:[{date,status,label,restored,actor,at,note}],
+ *   restored, chargedDays, fullyOverridden, label }).
+ */
+const attendanceOverridesForLeaves = async (leaves) => {
+  const Attendance = require('../models/Attendance');
+  const out = new Map();
+  const approved = (leaves || []).filter((lv) => lv && lv.status === 'approved');
+  const byEmployee = new Map();
+  for (const lv of approved) {
+    const id = String(lv.employee?._id || lv.employee);
+    if (!byEmployee.has(id)) byEmployee.set(id, []);
+    byEmployee.get(id).push(lv);
+  }
+  for (const [employee, list] of byEmployee) {
+    const from = new Date(Math.min(...list.map((lv) => startOfDay(lv.fromDate).getTime())));
+    const to = new Date(Math.max(...list.map((lv) => startOfDay(lv.toDate).getTime())));
+    // eslint-disable-next-line no-await-in-loop
+    const rows = await Attendance.find({ employee, source: 'manual', date: { $gte: from, $lte: to } })
+      .select('date status leaveDelta note setBy updatedAt createdAt').populate('setBy', 'name').lean();
+    for (const lv of list) {
+      const paid = lv.paid ?? paidFlagForLeaveType(lv.leaveType);
+      const lo = startOfDay(lv.fromDate).getTime();
+      const hi = startOfDay(lv.toDate).getTime();
+      const days = rows
+        .filter((row) => {
+          const t = startOfDay(row.date).getTime();
+          if (t < lo || t > hi) return false;
+          return paid ? (Number(row.leaveDelta) || 0) < 0 : UNPAID_LEAVE_OVERRIDES.includes(row.status);
+        })
+        .sort((a, b) => new Date(a.date) - new Date(b.date))
+        .map((row) => ({
+          date: row.date, status: row.status, label: STATUS_LABELS[row.status] || row.status,
+          restored: paid ? round2(-(Number(row.leaveDelta) || 0)) : 0,
+          actor: row.setBy?.name || null, at: row.updatedAt || row.createdAt || null, note: row.note || '',
+        }));
+      if (!days.length) continue;
+      const total = Number(lv.days) || 0;
+      const restored = round2(days.reduce((sum, d) => sum + d.restored, 0));
+      const labels = [...new Set(days.map((d) => d.label))];
+      out.set(String(lv._id), {
+        days,
+        restored,
+        chargedDays: paid ? Math.max(0, round2(total - restored)) : 0,
+        fullyOverridden: paid ? restored >= total : days.length >= Math.ceil(total),
+        label: labels.length === 1 ? labels[0] : 'Changed in Attendance',
+      });
+    }
+  }
+  return out;
+};
+
 module.exports = {
+  attendanceOverridesForLeaves,
+  STATUS_LABELS,
   STATUS_LEAVE_UNITS,
   leaveUnitsForStatus,
   approvedPaidLeaveUnitsForDay,
+  isNonWorkingDay,
   computeOverrideLeaveDelta,
   paidFlagForLeaveType,
   reconcileManualLeaveDeltas,

@@ -7,7 +7,7 @@ const Notification = require('../models/Notification');
 const { startOfDay, daysBetween, addDays, effectiveLeaveDays } = require('../utils/dateHelpers');
 const Holiday = require('../models/Holiday');
 const { logAudit } = require('../utils/audit');
-const { paidFlagForLeaveType, reconcileManualLeaveDeltas } = require('../utils/leaveAccounting');
+const { paidFlagForLeaveType, reconcileManualLeaveDeltas, attendanceOverridesForLeaves } = require('../utils/leaveAccounting');
 
 // After a leave changes, re-price any manual paid-leave attendance marks in
 // the affected window so each day is charged once (see leaveAccounting).
@@ -309,9 +309,12 @@ const myLeaves = asyncHandler(async (req, res) => {
   // history view can render "Supporting Documents" without a second
   // fetch per row.
   const attMap = await _attachmentsForLeaves(items.map((i) => i._id));
+  // Days HR later marked differently in Attendance (e.g. Present).
+  const overrides = await attendanceOverridesForLeaves(items);
   const enriched = items.map((i) => ({
     ...i,
     attachments: attMap.get(String(i._id)) || [],
+    attendanceOverride: overrides.get(String(i._id)) || null,
   }));
   res.json(enriched);
 });
@@ -345,9 +348,12 @@ const listAll = asyncHandler(async (req, res) => {
 
   // Phase 54 -- attach supporting-document metadata (bytes NOT included).
   const attMap = await _attachmentsForLeaves(items.map((i) => i._id));
+  // Days HR later marked differently in Attendance (e.g. Present).
+  const overrides = await attendanceOverridesForLeaves(items);
   const enriched = items.map((i) => ({
     ...i,
     attachments: attMap.get(String(i._id)) || [],
+    attendanceOverride: overrides.get(String(i._id)) || null,
   }));
   res.json(enriched);
 });
@@ -741,18 +747,11 @@ const revoke = asyncHandler(async (req, res) => {
   const reason = (req.body?.reason || '').trim();
   // Reason is encouraged but not strictly required so HR can act quickly.
 
-  // Restore the exact units consumed (lv.days), but only if the leave
-  // was paid -- unpaid approvals never touched the balance.
-  if (lv.paid) {
-    const user = await User.findById(lv.employee);
-    if (user) {
-      const cur = Number(user.leaveBalance?.used) || 0;
-      // Math.max with 0 protects against accidental negatives if the
-      // balance was manually edited downstream.
-      user.leaveBalance.used = Math.max(0, Math.round((cur - lv.days) * 100) / 100);
-      await user.save();
-    }
-  }
+  // Days of this leave HR already handed back by marking them Present /
+  // Unpaid in Attendance: the net refund is only what the leave still charged.
+  const priorOverride = lv.paid
+    ? (await attendanceOverridesForLeaves([lv.toObject()])).get(String(lv._id)) : null;
+  const restoredNow = lv.paid ? Math.max(0, Math.round((lv.days - (priorOverride?.restored || 0)) * 100) / 100) : 0;
 
   lv.status = 'revoked';
   lv.revokedBy = req.user._id;
@@ -773,7 +772,22 @@ const revoke = asyncHandler(async (req, res) => {
   }
   // Paid-leave marks on these days were charging nothing while the leave
   // covered them; with the leave gone they must charge again.
+  // Runs BEFORE the refund so a Present mark's give-back is undone first and
+  // the clamp at 0 below can never swallow part of the refund.
   if (lv.paid) await _reconcileMarks(lv, lv.fromDate, lv.toDate, req, 'revoked');
+
+  // Restore the exact units the leave consumed (lv.days), but only if the
+  // leave was paid -- unpaid approvals never touched the balance.
+  if (lv.paid) {
+    const user = await User.findById(lv.employee);
+    if (user) {
+      const cur = Number(user.leaveBalance?.used) || 0;
+      // Math.max with 0 protects against accidental negatives if the
+      // balance was manually edited downstream.
+      user.leaveBalance.used = Math.max(0, Math.round((cur - lv.days) * 100) / 100);
+      await user.save();
+    }
+  }
 
   // Bring Submissions + Compliance + Realtime nudges back into sync.
   // Every day previously covered by the revoked leave needs to be
@@ -814,7 +828,7 @@ const revoke = asyncHandler(async (req, res) => {
     targetType: 'Leave',
     targetId: lv._id,
     targetLabel: `${requester?.name || 'user'} ${lv.fromDate.toISOString().slice(0, 10)} → ${lv.toDate.toISOString().slice(0, 10)}`,
-    meta: { revokedAt: lv.revokedAt, days: lv.days, paid: lv.paid, reason, restored: lv.paid ? lv.days : 0 },
+    meta: { revokedAt: lv.revokedAt, days: lv.days, paid: lv.paid, reason, restored: restoredNow },
   });
 
   res.json({ ...lv.toObject(), sync: syncSummary });
