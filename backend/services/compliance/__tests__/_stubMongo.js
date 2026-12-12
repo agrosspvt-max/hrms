@@ -202,9 +202,19 @@ const install = (Model, { name, uniqueBy = [] } = {}) => {
     const filtered = store.rows.filter((r) => _matches(r, query));
     const chain = _chain(filtered);
     chain.lean  = async () => (chain._rows[0] ? { ...chain._rows[0] } : null);
-    chain.exec  = async () => (chain._rows[0] || null);
+    // Documents behave like Mongoose documents: save() persists (same
+    // reference), deleteOne() removes the row from the store.
+    const asDoc = (row) => {
+      if (!row) return null;
+      if (typeof row.save !== 'function') row.save = async function () { this.updatedAt = new Date(); return this; };
+      if (typeof row.deleteOne !== 'function') {
+        row.deleteOne = async function () { store.rows = store.rows.filter((r) => r !== this); return { deletedCount: 1 }; };
+      }
+      return row;
+    };
+    chain.exec  = async () => asDoc(chain._rows[0]);
     chain.then  = (resolve, reject) =>
-      Promise.resolve(chain._rows[0] || null).then(resolve, reject);
+      Promise.resolve(asDoc(chain._rows[0])).then(resolve, reject);
     return chain;
   };
   Model.findById = (id) => Model.findOne({ _id: id });
@@ -233,7 +243,10 @@ const install = (Model, { name, uniqueBy = [] } = {}) => {
     return { modifiedCount: 0, matchedCount: 0 };
   };
   Model.syncIndexes = async () => {};
-  Model.findOneAndUpdate = async (query, patch, opts = {}) => {
+  Model.findOneAndUpdate = async (query, rawPatch, opts = {}) => {
+    // Mongoose treats a plain object (no operators) as an implicit $set.
+    const patch = rawPatch && !Object.keys(rawPatch).some((k) => k.startsWith('$'))
+      ? { $set: rawPatch } : (rawPatch || {});
     const idx = store.rows.findIndex((r) => _matches(r, query));
     if (idx >= 0) {
       const before = opts.new ? null : _cloneRow(store.rows[idx]);   // real Mongo returns the PRE-update image

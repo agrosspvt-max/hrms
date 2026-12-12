@@ -7,7 +7,28 @@ const Notification = require('../models/Notification');
 const { startOfDay, daysBetween, addDays, effectiveLeaveDays } = require('../utils/dateHelpers');
 const Holiday = require('../models/Holiday');
 const { logAudit } = require('../utils/audit');
-const { paidFlagForLeaveType } = require('../utils/leaveAccounting');
+const { paidFlagForLeaveType, reconcileManualLeaveDeltas } = require('../utils/leaveAccounting');
+
+// After a leave changes, re-price any manual paid-leave attendance marks in
+// the affected window so each day is charged once (see leaveAccounting).
+// Never lets a reconcile failure undo the leave action itself.
+const _reconcileMarks = async (lv, from, to, req, why) => {
+  try {
+    const r = await reconcileManualLeaveDeltas(lv.employee, from, to);
+    if (r.change !== 0) {
+      logAudit(req, {
+        action: 'leave.balance.reconcile', targetType: 'Leave', targetId: lv._id,
+        targetLabel: `${why}: used ${r.change > 0 ? '+' : ''}${r.change}`,
+        meta: { employee: String(lv.employee), why, change: r.change,
+          rows: r.rows.map((x) => ({ date: x.date, status: x.status, from: x.from, to: x.to })) },
+      });
+    }
+    return r;
+  } catch (e) {
+    console.error(`[leave.reconcile] ${why} ${lv._id}: ${e.message}`);
+    return null;
+  }
+};
 const notify = require('../services/notifyEvents');
 // Phase 54 -- supporting documents.  Never required; if the employee
 // sends `attachmentIds[]` we link matching orphan attachments to the
@@ -537,6 +558,9 @@ const decide = asyncHandler(async (req, res) => {
     } catch (e) {
       console.error(`[leave→att] sync failed for ${lv._id}: ${e.message}`);
     }
+    // Days HR had already marked as paid leave are now covered by this
+    // approval: refund those marks so the days are not charged twice.
+    if (lv.paid) await _reconcileMarks(lv, lv.fromDate, lv.toDate, req, 'approved');
     try {
       const businessStateSync = require('../services/businessStateSync');
       // Pass the ORIGINAL date range as `previous` so the ranged
@@ -747,6 +771,9 @@ const revoke = asyncHandler(async (req, res) => {
   } catch (e) {
     console.error(`[leave→att] clear failed for ${lv._id}: ${e.message}`);
   }
+  // Paid-leave marks on these days were charging nothing while the leave
+  // covered them; with the leave gone they must charge again.
+  if (lv.paid) await _reconcileMarks(lv, lv.fromDate, lv.toDate, req, 'revoked');
 
   // Bring Submissions + Compliance + Realtime nudges back into sync.
   // Every day previously covered by the revoked leave needs to be
@@ -1037,6 +1064,11 @@ const edit = asyncHandler(async (req, res) => {
   try {
     await require('../services/leaveAttendance').syncAttendanceForLeave(lv);
   } catch (e) { console.error('[leave.edit attendance]', e.message); }
+  // Coverage changed on the union of the old and new windows.
+  await _reconcileMarks(lv,
+    new Date(Math.min(new Date(previous.fromDate).getTime(), new Date(lv.fromDate).getTime())),
+    new Date(Math.max(new Date(previous.toDate).getTime(), new Date(lv.toDate).getTime())),
+    req, 'edited');
 
   // Business-state sync across the UNION of previous + new window.
   let syncSummary = null;

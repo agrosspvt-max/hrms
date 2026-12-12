@@ -81,6 +81,70 @@ const computeOverrideLeaveDelta = ({ targetUnits, approvalUnits, existingOverrid
 const round2 = (n) => Math.round(n * 100) / 100;
 
 /**
+ * Keep every MANUAL paid-leave attendance mark in [from, to] charging only the
+ * part of its day that no approved paid leave covers -- the same rule the
+ * attendance paths apply when a day is marked, re-applied after the LEAVE side
+ * changes.  Without it the order of events decided the balance:
+ *
+ *   HR marks the day Full Paid (deducts 1) -> the leave is approved (deducts
+ *   again) = the day is charged twice.
+ *   The leave is approved -> HR marks the day (deducts 0) -> the leave is
+ *   revoked (refunds 1) = the still-marked day is charged nothing.
+ *
+ * Call after any approve / revoke / edit / day-count change of a leave, once
+ * the leave itself is saved.  Idempotent: rows already right are left alone.
+ * Every changed row moves `leaveBalance.used` by exactly its own difference.
+ *
+ * @returns {{ rows: Array<{date, status, from, to}>, change: number }}
+ */
+const reconcileManualLeaveDeltas = async (employeeId, from, to, { apply = true } = {}) => {
+  const Attendance = require('../models/Attendance');
+  const User = require('../models/User');
+  const out = { rows: [], change: 0 };
+  if (!employeeId || !from || !to) return out;
+
+  // Only paid-leave marks: rows with any other status are left exactly as
+  // they are (leaveAttendance never disturbs a row's leave accounting).
+  const marks = await Attendance.find({
+    employee: employeeId,
+    source: 'manual',
+    status: { $in: Object.keys(STATUS_LEAVE_UNITS) },
+    date: { $gte: startOfDay(from), $lte: startOfDay(to) },
+  }).select('date status leaveDelta');
+
+  for (const row of marks) {
+    const current = Number(row.leaveDelta) || 0;
+    // eslint-disable-next-line no-await-in-loop
+    const covered = await approvedPaidLeaveUnitsForDay(employeeId, row.date);
+    const expected = Math.max(0, round2(leaveUnitsForStatus(row.status) - covered));
+    if (expected === current) continue;
+    if (apply) {
+      // Only move the balance for a row this call really changed, so two
+      // overlapping reconciles can never both apply the same difference.
+      // eslint-disable-next-line no-await-in-loop
+      const res = await Attendance.updateOne(
+        { _id: row._id, source: 'manual', status: row.status, leaveDelta: row.leaveDelta ?? null },
+        { $set: { leaveDelta: expected } },
+        { timestamps: false },          // the mark's own time still means "when HR marked it"
+      );
+      if (!res || res.modifiedCount === 0) continue;
+    }
+    out.rows.push({ date: row.date, status: row.status, from: current, to: expected });
+    out.change = round2(out.change + (expected - current));
+  }
+
+  if (apply && out.change !== 0) {
+    const user = await User.findById(employeeId);
+    if (user) {
+      const used = (Number(user.leaveBalance?.used) || 0) + out.change;
+      user.leaveBalance.used = Math.max(0, round2(used));
+      await user.save();
+    }
+  }
+  return out;
+};
+
+/**
  * Whether a leave of this type is PAID.  The single rule used by apply, decide
  * and edit: only 'unpaid' bypasses the balance; casual / sick / paid / other
  * are paid.  `Leave.paid` must always be derived from the type through this
@@ -94,5 +158,6 @@ module.exports = {
   approvedPaidLeaveUnitsForDay,
   computeOverrideLeaveDelta,
   paidFlagForLeaveType,
+  reconcileManualLeaveDeltas,
   round2,
 };
