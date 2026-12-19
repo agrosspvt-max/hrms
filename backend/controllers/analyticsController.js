@@ -914,9 +914,12 @@ const safeRate = (num, den) => (den > 0 ? Math.round((num / den) * 1000) / 10 : 
 // the same open calls once per day they stay open (9 pending on 3 Dec, still
 // open on 4 Dec -> 18).  So pending is reported as two figures that each count
 // a call once:
-//   pendingNow      -- each employee's backlog on their LATEST report in range
+//   pendingNow      -- each employee's backlog on their LATEST report in range.
+//                      This is THE pending figure: headline, pending rate and
+//                      the pending leaderboards all use it, so calls already
+//                      cleared never count as pending.
 //   pendingInPeriod -- calls left undone on the day they were assigned
-//                      (`todaysPending`), summed: each call counted once
+//                      (`todaysPending`), summed -- informational only
 const customValue = (sub, key) => {
   const r = (sub.customResponses || []).find((x) => x.key === key);
   return r && r.value !== '' && r.value != null ? Number(r.value) || 0 : null;
@@ -1021,7 +1024,7 @@ const callingAnalytics = asyncHandler(async (req, res) => {
     // instead of Total Calls Completed (= unique-farmer reach).
     connectionRate:    safeRate(totalAttendedCalls, totalDialedCalls),
     conversionRate:    safeRate(totalConversions,   totalAttendedCalls),
-    pendingRate:       safeRate(pendingInPeriod,    totalAssignedCalls),
+    pendingRate:       safeRate(totalPendingCalls,  totalAssignedCalls),
     callCompletionRate: safeRate(totalCallsCompleted, totalAssignedCalls),
   };
 
@@ -1066,7 +1069,7 @@ const callingAnalytics = asyncHandler(async (req, res) => {
       // Connection Rate now off Dialed Calls (per spec change).
       connectionRate:    safeRate(m.attendedCalls,    m.dialedCalls),
       conversionRate:    safeRate(m.totalConversions, m.attendedCalls),
-      pendingRate:       safeRate(m.pendingInPeriod,  m.assignedCalls),
+      pendingRate:       safeRate(m.totalPending,     m.assignedCalls),
       callCompletionRate: safeRate(m.totalCallsCompleted, m.assignedCalls),
     });
   }
@@ -1081,11 +1084,11 @@ const callingAnalytics = asyncHandler(async (req, res) => {
     topConversionRate:    top(employeeRows.filter((r) => r.attendedCalls >= 1), 'conversionRate'),
     topNewCustomers:      top(employeeRows, 'newConversions'),
     topTotalConversions:  top(employeeRows, 'totalConversions'),
-    lowestPending:        top(employeeRows.filter((r) => r.assignedCalls >= 1), 'pendingInPeriod', 5, 'asc'),
+    lowestPending:        top(employeeRows.filter((r) => r.assignedCalls >= 1), 'totalPending', 5, 'asc'),
     // Best Connection Rate now requires dialedCalls>=1 so an
     // employee with no dial attempts can't appear with a 0/0 = 0 row.
     bestConnectionRate:   top(employeeRows.filter((r) => r.dialedCalls >= 1), 'connectionRate'),
-    bottomHighestPending: top(employeeRows.filter((r) => r.assignedCalls >= 1), 'pendingInPeriod'),
+    bottomHighestPending: top(employeeRows.filter((r) => r.totalPending > 0), 'totalPending'),
     bottomLowestConversion: top(employeeRows.filter((r) => r.attendedCalls >= 1), 'conversionRate', 5, 'asc'),
     bottomLowestCompletion: top(employeeRows.filter((r) => r.assignedCalls >= 1), 'callCompletionRate', 5, 'asc'),
   };
@@ -1157,7 +1160,7 @@ const callingAnalytics = asyncHandler(async (req, res) => {
       // rollup formulas above and never feed back into any aggregate.
       connectionRate:    safeRate(attended,   dialed),
       conversionRate:    safeRate(totalConv,  attended),
-      pendingRate:       safeRate(newPendingOf(sub), assigned),
+      pendingRate:       safeRate(totalPend,  assigned),
       callCompletionRate: safeRate(completed, assigned),
     });
   }
@@ -1557,7 +1560,7 @@ const myCallingAnalytics = asyncHandler(async (req, res) => {
       totalConversions, totalPendingCalls, pendingInPeriod,
       connectionRate:    safeRate(totalAttendedCalls, totalCallsCompleted),
       conversionRate:    safeRate(totalConversions,   totalAttendedCalls),
-      pendingRate:       safeRate(pendingInPeriod,    totalAssignedCalls),
+      pendingRate:       safeRate(totalPendingCalls,  totalAssignedCalls),
       callCompletionRate: safeRate(totalCallsCompleted, totalAssignedCalls),
     },
     trend: [...perDay.values()].sort((a, b) => a.date.localeCompare(b.date)),
