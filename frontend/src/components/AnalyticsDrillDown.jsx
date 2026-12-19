@@ -251,7 +251,7 @@ export const METRIC_INFO = {
   },
   callPending: {
     title: 'Pending Calls',
-    meaning: 'Open work the team still owes the customer: current pending + carry-forward from previous day.',
+    meaning: 'Pending now = each employee\'s open calls on their latest report in the period (carry-forward included), added across employees. "Left pending in this period" counts each call once, on the day it was assigned and not completed. Daily backlogs are never added together, so a call still open for several days is not counted several times.',
     why: 'Backlog the team has to clear; growing pending = effort outpaced by inbound.',
     high: 'A rising pending count is an early warning of overload.',
     normal: '—',
@@ -275,7 +275,7 @@ export const METRIC_INFO = {
   },
   callPendingRate: {
     title: 'Pending Rate',
-    meaning: 'Pending ÷ Assigned. The share of the assigned queue still outstanding.',
+    meaning: 'Calls left pending (each counted once, on the day assigned) ÷ Assigned calls in the period.',
     why: 'Workload completion gap, normalised against assignment size.',
     high: 'A high pending rate signals over-allocation or under-performance.',
     normal: '—',

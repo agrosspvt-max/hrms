@@ -1039,8 +1039,9 @@ function CallingMode({ data, exportParams = {}, canExport = false, onDrill = () 
         <ClickableCard onClick={() => onDrill('callConversions', 'New Customer Conversions')}>
           <StatCard label="New Customer Conversions" value={k.newConversions       ?? 0} accent="green" />
         </ClickableCard>
-        <ClickableCard onClick={() => onDrill('callPending', 'Total Pending Calls')}>
-          <StatCard label="Total Pending Calls"      value={k.totalPendingCalls    ?? 0} accent="red" />
+        <ClickableCard onClick={() => onDrill('callPending', 'Pending Calls')}>
+          <StatCard label="Pending Calls (now)"      value={k.totalPendingCalls    ?? 0} accent="red"
+            sub={`${k.pendingInPeriod ?? 0} left pending in this period`} />
         </ClickableCard>
       </div>
 
@@ -1090,7 +1091,7 @@ function CallingMode({ data, exportParams = {}, canExport = false, onDrill = () 
           <LeaderboardCard onDrill={onDrill} drillId="topConversionRate" title="By Conversion Rate"   rows={lb.topConversionRate}   metric="conversionRate"      suffix="%" />
           <LeaderboardCard onDrill={onDrill} drillId="topNewCustomers"   title="By New Customers"     rows={lb.topNewCustomers}     metric="newConversions"      suffix="" />
           <LeaderboardCard onDrill={onDrill} drillId="topTotalConversions" title="By Total Conversions" rows={lb.topTotalConversions} metric="totalConversions" suffix="" />
-          <LeaderboardCard onDrill={onDrill} drillId="lowestPending"     title="Lowest Pending Calls" rows={lb.lowestPending}       metric="totalPending"        suffix="" accent="green" />
+          <LeaderboardCard onDrill={onDrill} drillId="lowestPending"     title="Lowest Pending Calls" rows={lb.lowestPending}       metric="pendingInPeriod"        suffix="" accent="green" />
           <LeaderboardCard onDrill={onDrill} drillId="bestConnectionRate" title="Best Connection Rate" rows={lb.bestConnectionRate} metric="connectionRate"      suffix="%" />
         </div>
       </div>
@@ -1099,7 +1100,7 @@ function CallingMode({ data, exportParams = {}, canExport = false, onDrill = () 
       <div>
         <div className="text-sm font-semibold text-slate-800 mb-2">Needs Attention</div>
         <div className="grid md:grid-cols-3 gap-4">
-          <LeaderboardCard onDrill={onDrill} drillId="bottomHighestPending"    title="Highest Pending"       rows={lb.bottomHighestPending}    metric="totalPending"        suffix=""  accent="red" />
+          <LeaderboardCard onDrill={onDrill} drillId="bottomHighestPending"    title="Highest Pending"       rows={lb.bottomHighestPending}    metric="pendingInPeriod"        suffix=""  accent="red" />
           <LeaderboardCard onDrill={onDrill} drillId="bottomLowestConversion"  title="Lowest Conversion"     rows={lb.bottomLowestConversion}  metric="conversionRate"      suffix="%" accent="red" />
           <LeaderboardCard onDrill={onDrill} drillId="bottomLowestCompletion"  title="Lowest Call Completion" rows={lb.bottomLowestCompletion} metric="callCompletionRate" suffix="%" accent="red" />
         </div>
@@ -1373,7 +1374,7 @@ function CallingMode({ data, exportParams = {}, canExport = false, onDrill = () 
                   <th className="text-right">Dialed</th>
                   <th className="text-right">Attended</th>
                   <th className="text-right">Conversions</th>
-                  <th className="text-right">Pending</th>
+                  <th className="text-right" title="Open calls on the latest report in the period">Pending now</th>
                   <th className="text-right">Conn %</th>
                   <th className="text-right">Conv %</th>
                   <th className="text-right">Pend %</th>
@@ -1495,8 +1496,9 @@ function CallingBreakdown({ metricId, extra = {}, data, onClose }) {
         { label: 'Total Conversions', key: 'totalConversions' },
       ],
       callPending: [
-        { label: 'Yesterday Pending', key: 'yesterdayPending' },
-        { label: 'Current Pending',   key: 'totalPending' },
+        { label: 'Yesterday Pending',  key: 'yesterdayPending' },
+        { label: 'New Pending',        key: 'newPending' },
+        { label: 'Pending End of Day', key: 'totalPending' },
       ],
     }[metricId];
     const rows = detail.filter((d) => COLS.some((c) => (d[c.key] || 0) > 0));
@@ -1543,7 +1545,7 @@ function CallingBreakdown({ metricId, extra = {}, data, onClose }) {
       callConversionRate: { sortKey: 'conversionRate', filter: (e) => (e.attendedCalls || 0) >= 1, dir: 'desc',
         cols: [{ label: 'Attended', key: 'attendedCalls' }, { label: 'Conversions', key: 'totalConversions' }, { label: 'Conversion %', key: 'conversionRate', suffix: '%' }] },
       callPendingRate: { sortKey: 'pendingRate', filter: (e) => (e.assignedCalls || 0) >= 1, dir: 'desc',
-        cols: [{ label: 'Assigned', key: 'assignedCalls' }, { label: 'Pending', key: 'totalPending' }, { label: 'Pending %', key: 'pendingRate', suffix: '%' }] },
+        cols: [{ label: 'Assigned', key: 'assignedCalls' }, { label: 'Left pending', key: 'pendingInPeriod' }, { label: 'Pending now', key: 'totalPending' }, { label: 'Pending %', key: 'pendingRate', suffix: '%' }] },
       callCompletionRate: { sortKey: 'callCompletionRate', filter: (e) => (e.assignedCalls || 0) >= 1, dir: 'desc',
         cols: [{ label: 'Assigned', key: 'assignedCalls' }, { label: 'Completed', key: 'totalCallsCompleted' }, { label: 'Completion %', key: 'callCompletionRate', suffix: '%' }] },
     }[metricId];

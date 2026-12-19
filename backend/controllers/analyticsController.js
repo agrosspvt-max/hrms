@@ -909,6 +909,37 @@ const sumCustom = (subs, key) => {
 };
 const safeRate = (num, den) => (den > 0 ? Math.round((num / den) * 1000) / 10 : 0);
 
+// A calling report's `totalPending` is a running BACKLOG: it already includes
+// what was carried in from the previous day.  Summing it across days counts
+// the same open calls once per day they stay open (9 pending on 3 Dec, still
+// open on 4 Dec -> 18).  So pending is reported as two figures that each count
+// a call once:
+//   pendingNow      -- each employee's backlog on their LATEST report in range
+//   pendingInPeriod -- calls left undone on the day they were assigned
+//                      (`todaysPending`), summed: each call counted once
+const customValue = (sub, key) => {
+  const r = (sub.customResponses || []).find((x) => x.key === key);
+  return r && r.value !== '' && r.value != null ? Number(r.value) || 0 : null;
+};
+const newPendingOf = (sub) => {
+  const v = customValue(sub, 'todaysPending');
+  if (v != null) return v;
+  return Math.max(0, (customValue(sub, 'assignedCalls') || 0) - (customValue(sub, 'todayCallsCompleted') || 0));
+};
+const callPendingFigures = (subs) => {
+  const latest = new Map();
+  let pendingInPeriod = 0;
+  for (const sub of subs) {
+    pendingInPeriod += newPendingOf(sub);
+    const k = String(sub.employee || '');
+    const cur = latest.get(k);
+    if (!cur || new Date(sub.date) > new Date(cur.date)) latest.set(k, sub);
+  }
+  let pendingNow = 0;
+  for (const sub of latest.values()) pendingNow += customValue(sub, 'totalPending') || 0;
+  return { pendingNow, pendingInPeriod, latestByEmployee: latest };
+};
+
 const callingAnalytics = asyncHandler(async (req, res) => {
   const { from, to } = resolveRange(req.query);
 
@@ -964,7 +995,9 @@ const callingAnalytics = asyncHandler(async (req, res) => {
   const totalConversions      = sumCustom(subs, 'totalConversions');
   const oldConversions        = sumCustom(subs, 'oldCustomerConversions');
   const newConversions        = sumCustom(subs, 'newCustomerConversions');
-  const totalPendingCalls     = sumCustom(subs, 'totalPending');
+  const pendingFig            = callPendingFigures(subs);
+  const totalPendingCalls     = pendingFig.pendingNow;
+  const pendingInPeriod       = pendingFig.pendingInPeriod;
 
   // Active-employee count for "per employee" averages -- only count
   // employees who actually submitted at least one calling report in the
@@ -982,12 +1015,13 @@ const callingAnalytics = asyncHandler(async (req, res) => {
     totalConversions,
     oldConversions,
     newConversions,
-    totalPendingCalls,
+    totalPendingCalls,          // backlog now (latest report per employee)
+    pendingInPeriod,            // calls left undone on the day assigned
     // Connection Rate now uses Dialed Calls (= actual call attempts)
     // instead of Total Calls Completed (= unique-farmer reach).
     connectionRate:    safeRate(totalAttendedCalls, totalDialedCalls),
     conversionRate:    safeRate(totalConversions,   totalAttendedCalls),
-    pendingRate:       safeRate(totalPendingCalls,  totalAssignedCalls),
+    pendingRate:       safeRate(pendingInPeriod,    totalAssignedCalls),
     callCompletionRate: safeRate(totalCallsCompleted, totalAssignedCalls),
   };
 
@@ -998,7 +1032,7 @@ const callingAnalytics = asyncHandler(async (req, res) => {
     if (!perEmp.has(k)) perEmp.set(k, {
       assignedCalls: 0, totalCallsCompleted: 0, dialedCalls: 0, attendedCalls: 0,
       unattendedCalls: 0, totalConversions: 0,
-      oldConversions: 0, newConversions: 0, totalPending: 0,
+      oldConversions: 0, newConversions: 0, totalPending: 0, pendingInPeriod: 0,
       submissions: 0,
     });
     const m = perEmp.get(k);
@@ -1011,8 +1045,12 @@ const callingAnalytics = asyncHandler(async (req, res) => {
     m.totalConversions    += r('totalConversions');
     m.oldConversions      += r('oldCustomerConversions');
     m.newConversions      += r('newCustomerConversions');
-    m.totalPending        += r('totalPending');
+    m.pendingInPeriod     += newPendingOf(sub);
     m.submissions         += 1;
+  }
+  // Backlog = the employee's latest report in range, never a sum of days.
+  for (const [k, sub] of pendingFig.latestByEmployee) {
+    if (perEmp.has(k)) perEmp.get(k).totalPending = customValue(sub, 'totalPending') || 0;
   }
   const employeeRows = [];
   for (const [k, m] of perEmp.entries()) {
@@ -1028,7 +1066,7 @@ const callingAnalytics = asyncHandler(async (req, res) => {
       // Connection Rate now off Dialed Calls (per spec change).
       connectionRate:    safeRate(m.attendedCalls,    m.dialedCalls),
       conversionRate:    safeRate(m.totalConversions, m.attendedCalls),
-      pendingRate:       safeRate(m.totalPending,     m.assignedCalls),
+      pendingRate:       safeRate(m.pendingInPeriod,  m.assignedCalls),
       callCompletionRate: safeRate(m.totalCallsCompleted, m.assignedCalls),
     });
   }
@@ -1043,11 +1081,11 @@ const callingAnalytics = asyncHandler(async (req, res) => {
     topConversionRate:    top(employeeRows.filter((r) => r.attendedCalls >= 1), 'conversionRate'),
     topNewCustomers:      top(employeeRows, 'newConversions'),
     topTotalConversions:  top(employeeRows, 'totalConversions'),
-    lowestPending:        top(employeeRows.filter((r) => r.assignedCalls >= 1), 'totalPending', 5, 'asc'),
+    lowestPending:        top(employeeRows.filter((r) => r.assignedCalls >= 1), 'pendingInPeriod', 5, 'asc'),
     // Best Connection Rate now requires dialedCalls>=1 so an
     // employee with no dial attempts can't appear with a 0/0 = 0 row.
     bestConnectionRate:   top(employeeRows.filter((r) => r.dialedCalls >= 1), 'connectionRate'),
-    bottomHighestPending: top(employeeRows.filter((r) => r.assignedCalls >= 1), 'totalPending'),
+    bottomHighestPending: top(employeeRows.filter((r) => r.assignedCalls >= 1), 'pendingInPeriod'),
     bottomLowestConversion: top(employeeRows.filter((r) => r.attendedCalls >= 1), 'conversionRate', 5, 'asc'),
     bottomLowestCompletion: top(employeeRows.filter((r) => r.assignedCalls >= 1), 'callCompletionRate', 5, 'asc'),
   };
@@ -1113,12 +1151,13 @@ const callingAnalytics = asyncHandler(async (req, res) => {
       newConversions:   r('newCustomerConversions'),
       totalPending:     totalPend,
       yesterdayPending: r('yesterdayPending'),
+      newPending:       newPendingOf(sub),
       // Per-row rates so the drill-down can show a "rate per day per
       // employee" column if useful.  These mirror the per-employee
       // rollup formulas above and never feed back into any aggregate.
       connectionRate:    safeRate(attended,   dialed),
       conversionRate:    safeRate(totalConv,  attended),
-      pendingRate:       safeRate(totalPend,  assigned),
+      pendingRate:       safeRate(newPendingOf(sub), assigned),
       callCompletionRate: safeRate(completed, assigned),
     });
   }
@@ -1497,7 +1536,7 @@ const myCallingAnalytics = asyncHandler(async (req, res) => {
   const totalCallsCompleted   = sumCustom(subs, 'totalCallsCompleted');
   const totalAttendedCalls    = sumCustom(subs, 'attendedCalls');
   const totalConversions      = sumCustom(subs, 'totalConversions');
-  const totalPendingCalls     = sumCustom(subs, 'totalPending');
+  const { pendingNow: totalPendingCalls, pendingInPeriod } = callPendingFigures(subs);
 
   const perDay = new Map();
   for (const sub of subs) {
@@ -1515,10 +1554,10 @@ const myCallingAnalytics = asyncHandler(async (req, res) => {
     range: { from, to },
     kpis: {
       totalAssignedCalls, totalCallsCompleted, totalAttendedCalls,
-      totalConversions, totalPendingCalls,
+      totalConversions, totalPendingCalls, pendingInPeriod,
       connectionRate:    safeRate(totalAttendedCalls, totalCallsCompleted),
       conversionRate:    safeRate(totalConversions,   totalAttendedCalls),
-      pendingRate:       safeRate(totalPendingCalls,  totalAssignedCalls),
+      pendingRate:       safeRate(pendingInPeriod,    totalAssignedCalls),
       callCompletionRate: safeRate(totalCallsCompleted, totalAssignedCalls),
     },
     trend: [...perDay.values()].sort((a, b) => a.date.localeCompare(b.date)),
@@ -2137,4 +2176,4 @@ const scopeOptions = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { pendency, completion, assignmentAnalytics, callingAnalytics, myCallingAnalytics, exportCallingAnalytics, callingRoster, scopeOptions };
+module.exports = { pendency, completion, assignmentAnalytics, callingAnalytics, myCallingAnalytics, exportCallingAnalytics, callingRoster, scopeOptions, _callPendingFigures: callPendingFigures };
