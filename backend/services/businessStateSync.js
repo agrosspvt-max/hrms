@@ -343,6 +343,19 @@ const syncEmployeeDay = async ({
     }
   }
 
+  /* ---- 2b. Penalties already raised for this day ---- */
+  // A full-day leave decided after the day passed cancels them; a leave that
+  // no longer covers the day gives them back.
+  if (!dryRun) {
+    try {
+      const { syncPenaltiesForLeaveDay } = require('./leavePenalties');
+      const r = await syncPenaltiesForLeaveDay({ employeeId, day, leave: activeLeave, actor });
+      result.compliance.penaltiesCleared = r.cleared.length;
+      result.compliance.penaltiesRestored = r.restored.length;
+      if (r.cleared.length || r.restored.length) result.changed = true;
+    } catch (e) { console.error('[businessStateSync] penalties:', e.message); }
+  }
+
   /* ---- 3. Compliance: employee-level re-evaluation ---- */
   if (!dryRun) {
     try {

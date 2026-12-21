@@ -176,6 +176,10 @@ const penaltySchema = new mongoose.Schema(
     cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     cancelledAt: { type: Date, default: null },
     cancelReason: { type: String, default: '', trim: true },
+    /** Set when an approved leave cancelled this penalty (services/leavePenalties),
+     *  so revoking that leave can restore exactly these rows. */
+    clearedByLeave:    { type: mongoose.Schema.Types.ObjectId, ref: 'Leave', default: null },
+    clearedFromStatus: { type: String, default: '' },
     // Phase 64.1 Item 3 -- who resolved / who restored the marks.
     // resolvedBy fires when a performance_lock auto-clears OR when
     // HR marks the underlying condition resolved.  restoredBy fires
