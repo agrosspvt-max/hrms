@@ -13,7 +13,7 @@ const { logAudit }   = require('../utils/audit');
 const {
   leaveUnitsForStatus,
   approvedPaidLeaveUnitsForDay,
-  computeOverrideLeaveDelta,
+  computeOverrideLeaveDelta, balanceShortfall,
   round2,
 } = require('../utils/leaveAccounting');
 const rt = require('../services/realtime');
@@ -460,6 +460,8 @@ const _applyReviewAction = async ({ req, employeeId, day, action, remarks, via }
         e._http = 400; throw e;
       }
       if (existing.source === 'manual' && existing.leaveDelta) {
+        const short = balanceShortfall(employee, -existing.leaveDelta);
+        if (short) { const e = new Error(short); e._http = 400; throw e; }
         const used = (employee.leaveBalance?.used || 0) - existing.leaveDelta;
         employee.leaveBalance.used = Math.max(0, round2(used));
         refunded = existing.leaveDelta;
@@ -512,6 +514,8 @@ const _applyReviewAction = async ({ req, employeeId, day, action, remarks, via }
   const { overrideDelta, balanceChange } = computeOverrideLeaveDelta({
     targetUnits, approvalUnits, existingOverrideDelta,
   });
+  const shortfall = balanceShortfall(employee, balanceChange);
+  if (shortfall) { const e = new Error(shortfall); e._http = 400; throw e; }
   if (balanceChange !== 0) {
     const used = (employee.leaveBalance?.used || 0) + balanceChange;
     employee.leaveBalance.used = Math.max(0, round2(used));

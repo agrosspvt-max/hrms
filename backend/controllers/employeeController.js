@@ -165,6 +165,11 @@ const createEmployee = asyncHandler(async (req, res) => {
   // have (this only applies at CREATE time; the update path in
   // updateEmployee still honours whatever HR explicitly picks).
   if (!body.attendanceMode) body.attendanceMode = 'attendance_review';
+  if (body.leaveBalance) {
+    const blank = { name: body.name, leaveBalance: { used: 0 } };
+    const editError = require('../utils/leaveAccounting').balanceEditError(blank, body.leaveBalance);
+    if (editError) { res.status(400); throw new Error(editError); }
+  }
   const user = await User.create(body);
   await syncHodAssignment(user);
   logAudit(req, {
@@ -239,6 +244,11 @@ const updateEmployee = asyncHandler(async (req, res) => {
   // Only super_admin can promote anyone to super_admin
   if (req.body.role === 'super_admin' && req.user.role !== 'super_admin') {
     res.status(403); throw new Error('Only a Super Admin can grant the Super Admin role.');
+  }
+
+  if (req.body.leaveBalance) {
+    const editError = require('../utils/leaveAccounting').balanceEditError(target, req.body.leaveBalance);
+    if (editError) { res.status(400); throw new Error(editError); }
   }
 
   const updatable = [

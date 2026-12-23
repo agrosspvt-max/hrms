@@ -71,7 +71,7 @@ export default function MyLeaves() {
     } catch (err) { toast.error(errMsg(err)); }
   };
 
-  const remaining = (user?.leaveBalance?.yearlyAllowance || 0) - (user?.leaveBalance?.used || 0);
+  const remaining = Math.max(0, (user?.leaveBalance?.yearlyAllowance || 0) - (user?.leaveBalance?.used || 0));
 
   return (
     <div className="space-y-4">

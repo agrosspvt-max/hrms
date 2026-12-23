@@ -33,11 +33,14 @@ const balanceBreakdown = (leaveBalance, leavePaidDays, attendancePaidDays, atten
   const allowance = leaveBalance?.yearlyAllowance ?? 12;
   const used = leaveBalance?.used ?? 0;
   const paidDays = round2(leavePaidDays + attendancePaidDays - attendanceRestoredDays);
+  // Remaining never shows below 0.  Days taken beyond the allowance (from
+  // before the lock) are shown as unpaid instead of as a negative balance.
+  const overLimit = round2(Math.max(0, used - allowance));
   return {
-    allowance, used, remaining: round2(allowance - used),
+    allowance, used, remaining: round2(Math.max(0, allowance - used)), overLimit,
     leavePaidDays: round2(leavePaidDays), attendancePaidDays: round2(attendancePaidDays),
     attendanceRestoredDays: round2(attendanceRestoredDays),
-    paidDays, adjustment: round2(used - paidDays),
+    paidDays: round2(Math.max(0, paidDays - overLimit)), adjustment: round2(used - paidDays),
   };
 };
 
@@ -72,10 +75,11 @@ const employeeSummary = asyncHandler(async (req, res) => {
 
   res.json(employees.map(({ leaveBalance, ...employee }) => {
     const t = byEmployee.get(String(employee._id)) || { leavePaid: 0, unpaid: 0, attendancePaid: 0, restored: 0 };
+    const balance = balanceBreakdown(leaveBalance, t.leavePaid, t.attendancePaid, t.restored);
     return {
       ...employee,
-      ...balanceBreakdown(leaveBalance, t.leavePaid, t.attendancePaid, t.restored),
-      unpaidDays: round2(t.unpaid),
+      ...balance,
+      unpaidDays: round2(t.unpaid + balance.overLimit),
     };
   }));
 });

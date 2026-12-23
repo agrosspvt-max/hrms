@@ -1184,7 +1184,7 @@ export default function EmployeeDashboard({ embedded = false } = {}) {
           />
           <StatCard
             label="Leave Balance"
-            value={(summary.leaveBalance?.yearlyAllowance || 0) - (summary.leaveBalance?.used || 0)}
+            value={Math.max(0, (summary.leaveBalance?.yearlyAllowance || 0) - (summary.leaveBalance?.used || 0))}
             sub={`of ${summary.leaveBalance?.yearlyAllowance || 0}`}
             accent="blue"
             to="/my-leaves"

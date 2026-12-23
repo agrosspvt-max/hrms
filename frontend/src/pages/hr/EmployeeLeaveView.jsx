@@ -113,7 +113,12 @@ export default function EmployeeLeaveView({ audience }) {
                         <div className="text-xs text-slate-500">incl. {dayCount(employee.attendancePaidDays)} marked in Attendance</div>
                       )}
                     </td>
-                    <td className="tabular-nums">{dayCount(employee.unpaidDays)}</td>
+                    <td className="tabular-nums">
+                      {dayCount(employee.unpaidDays)}
+                      {employee.overLimit > 0 && (
+                        <div className="text-xs text-slate-500">incl. {dayCount(employee.overLimit)} over allowance</div>
+                      )}
+                    </td>
                     <td className="text-right">
                       <button type="button" className="btn-ghost text-lg" onClick={() => setSelected(employee)}
                         aria-label={`View leave timeline for ${employee.name}`} aria-haspopup="dialog" title="View leave timeline">
@@ -204,6 +209,12 @@ function BalanceSummary({ balance }) {
           <div className="flex justify-between gap-3">
             <dt className="text-slate-600">Manual balance adjustment</dt>
             <dd className="tabular-nums">{balance.adjustment < 0 ? '+' : '−'}{dayCount(Math.abs(balance.adjustment))}</dd>
+          </div>
+        )}
+        {balance.overLimit > 0 && (
+          <div className="flex justify-between gap-3">
+            <dt className="text-slate-600">Over allowance, counted as unpaid</dt>
+            <dd className="tabular-nums">+{dayCount(balance.overLimit)}</dd>
           </div>
         )}
         <div className="flex justify-between gap-3 border-t border-slate-200 pt-1 font-semibold dark:border-slate-700">

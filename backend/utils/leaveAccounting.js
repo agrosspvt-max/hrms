@@ -104,6 +104,70 @@ const computeOverrideLeaveDelta = ({ targetUnits, approvalUnits, existingOverrid
 const round2 = (n) => Math.round(n * 100) / 100;
 
 /**
+ * THE leave-balance lock: nobody (HR and Super Admin included) may take more
+ * paid leave than the employee has left.  Returns the refusal message when
+ * charging `charge` more days would pass the yearly allowance, else null.
+ * Giving days back (charge <= 0) is always allowed, even on a balance that is
+ * already negative.
+ */
+const balanceShortfall = (user, charge) => {
+  const need = round2(Number(charge) || 0);
+  if (need <= 0) return null;
+  const allowance = user?.leaveBalance?.yearlyAllowance ?? 12;
+  const used = Number(user?.leaveBalance?.used) || 0;
+  if (round2(used + need) <= allowance) return null;
+  const left = Math.max(0, round2(allowance - used));
+  return `Not enough leave balance: ${user?.name || 'this employee'} has ${left} day(s) left and this needs ${need}. Use Unpaid instead.`;
+};
+
+/**
+ * Baseline 0 for direct edits of the balance fields: an edit may not push
+ * remaining below zero (or further below, if it already is).
+ */
+const balanceEditError = (user, next = {}) => {
+  const bal = user?.leaveBalance || {};
+  const left = (b) => (Number(b.yearlyAllowance ?? 12)) - (Number(b.used) || 0);
+  const after = left({
+    yearlyAllowance: next.yearlyAllowance ?? bal.yearlyAllowance,
+    used: next.used ?? bal.used,
+  });
+  if (after >= 0 || after >= left(bal)) return null;
+  return `Leave balance cannot go below 0: this would leave ${user?.name || 'this employee'} at ${round2(after)} day(s).`;
+};
+
+/**
+ * How much the existing manual attendance marks in [from, to] will move the
+ * balance once a leave changes -- computed BEFORE saving, so the lock can
+ * judge the net charge of an approval or edit.  `coverage` is the paid leave
+ * as it is about to be ({ from, to, dayType }), or null if it will not be paid.
+ */
+const projectedMarkChange = async ({ employeeId, from, to, coverage = null, leaveId = null }) => {
+  const Attendance = require('../models/Attendance');
+  const marks = await Attendance.find({
+    employee: employeeId, source: 'manual',
+    date: { $gte: startOfDay(from), $lte: startOfDay(to) },
+  }).select('date status leaveDelta');
+  let change = 0;
+  for (const row of marks) {
+    const d = startOfDay(row.date);
+    // eslint-disable-next-line no-await-in-loop
+    const others = await Leave.find({
+      employee: employeeId, status: 'approved', paid: true, fromDate: { $lte: d }, toDate: { $gte: d },
+    }).select('dayType');
+    let covered = others.filter((l) => String(l._id) !== String(leaveId))
+      .reduce((sum, l) => sum + (l.dayType === 'half' ? 0.5 : 1), 0);
+    if (coverage && d >= startOfDay(coverage.from) && d <= startOfDay(coverage.to)) {
+      covered += coverage.dayType === 'half' ? 0.5 : 1;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    if (covered > 0 && await isNonWorkingDay(employeeId, d)) covered = 0;
+    const expected = round2(leaveUnitsForStatus(row.status) - Math.min(covered, 1));
+    change = round2(change + expected - (Number(row.leaveDelta) || 0));
+  }
+  return change;
+};
+
+/**
  * Keep every MANUAL attendance mark in [from, to] carrying exactly
  * units(status) - approvedLeaveUnits (signed) -- the same rule the
  * attendance paths apply when a day is marked, re-applied after the LEAVE side
@@ -250,6 +314,9 @@ module.exports = {
   leaveUnitsForStatus,
   approvedPaidLeaveUnitsForDay,
   isNonWorkingDay,
+  balanceShortfall,
+  balanceEditError,
+  projectedMarkChange,
   computeOverrideLeaveDelta,
   paidFlagForLeaveType,
   reconcileManualLeaveDeltas,

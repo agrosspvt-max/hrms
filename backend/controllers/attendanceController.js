@@ -10,7 +10,7 @@ const rt = require('../services/realtime');
 const {
   leaveUnitsForStatus,
   approvedPaidLeaveUnitsForDay,
-  computeOverrideLeaveDelta,
+  computeOverrideLeaveDelta, balanceShortfall,
   round2,
 } = require('../utils/leaveAccounting');
 
@@ -106,6 +106,10 @@ const setStatus = asyncHandler(async (req, res) => {
   const { overrideDelta, balanceChange } = computeOverrideLeaveDelta({
     targetUnits, approvalUnits, existingOverrideDelta,
   });
+
+  // Balance lock: refuse before anything is written.
+  const shortfall = balanceShortfall(employee, balanceChange);
+  if (shortfall) { res.status(400); throw new Error(shortfall); }
 
   // Reconcile the leave balance only by the override's own (non-duplicate)
   // contribution, clamped at >= 0.
@@ -297,6 +301,11 @@ const clearStatus = asyncHandler(async (req, res) => {
 
   const previousStatus = existing.status;
 
+  // Clearing a mark that had given a leave day back charges it again.
+  const recharge = existing.source === 'manual' ? -(existing.leaveDelta || 0) : 0;
+  const shortfall = balanceShortfall(employee, recharge);
+  if (shortfall) { res.status(400); throw new Error(shortfall); }
+
   // Refund only what THIS override itself deducted (never the approval's
   // share - that stays owned by the approved leave record).
   if (existing.source === 'manual' && existing.leaveDelta) {
@@ -384,6 +393,8 @@ const bulkSetStatus = asyncHandler(async (req, res) => {
         targetUnits, approvalUnits, existingOverrideDelta,
       });
 
+      const shortfall = balanceShortfall(employee, balanceChange);
+      if (shortfall) throw new Error(shortfall);
       if (balanceChange !== 0) {
         const used = (employee.leaveBalance?.used || 0) + balanceChange;
         employee.leaveBalance.used = Math.max(0, round2(used));
@@ -615,6 +626,8 @@ const bulkRangeApply = asyncHandler(async (req, res) => {
       const { overrideDelta, balanceChange } = computeOverrideLeaveDelta({
         targetUnits, approvalUnits, existingOverrideDelta,
       });
+      const shortfall = balanceShortfall(employee, balanceChange);
+      if (shortfall) throw new Error(shortfall);
       if (balanceChange !== 0) {
         const used = (employee.leaveBalance?.used || 0) + balanceChange;
         employee.leaveBalance.used = Math.max(0, round2(used));

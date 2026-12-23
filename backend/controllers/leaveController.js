@@ -7,7 +7,7 @@ const Notification = require('../models/Notification');
 const { startOfDay, daysBetween, addDays, effectiveLeaveDays } = require('../utils/dateHelpers');
 const Holiday = require('../models/Holiday');
 const { logAudit } = require('../utils/audit');
-const { paidFlagForLeaveType, reconcileManualLeaveDeltas, attendanceOverridesForLeaves } = require('../utils/leaveAccounting');
+const { paidFlagForLeaveType, reconcileManualLeaveDeltas, attendanceOverridesForLeaves, balanceShortfall, balanceEditError, projectedMarkChange } = require('../utils/leaveAccounting');
 
 // After a leave changes, re-price any manual paid-leave attendance marks in
 // the affected window so each day is charged once (see leaveAccounting).
@@ -209,25 +209,14 @@ const apply = asyncHandler(async (req, res) => {
     console.error('[leave.apply] probation check failed (soft):', e.message);
   }
 
-  // Paid-leave balance gate (Phase 2.5).
+  // Balance lock (Phase 2.5, now for every role).
   //   - leaveType in { paid, casual, sick, other } counts as PAID.
   //   - leaveType === 'unpaid' bypasses the balance entirely.
-  // Employees are blocked here when their balance is insufficient; HR /
-  // Super Admin acting on behalf of an employee may over-allocate, the
-  // payroll engine will handle any overflow.
   const isPaidRequest = paidFlagForLeaveType(leaveType);
   if (isPaidRequest) {
-    const u = await User.findById(req.user._id).select('leaveBalance role');
-    const allowance = Number(u?.leaveBalance?.yearlyAllowance) || 0;
-    const used      = Number(u?.leaveBalance?.used) || 0;
-    const remaining = Math.max(0, allowance - used);
-    if (remaining < days && req.user.role === 'employee') {
-      res.status(400);
-      throw new Error(
-        `You do not have sufficient leave balance (${remaining} day(s) remaining, ${days} requested). ` +
-        `Please apply as Unpaid Leave or contact HR.`,
-      );
-    }
+    const u = await User.findById(req.user._id).select('name leaveBalance');
+    const shortfall = balanceShortfall(u, days);
+    if (shortfall) { res.status(400); throw new Error(shortfall); }
   }
 
   // F1 -- overlap guard.  Reject before any document is created so a
@@ -536,6 +525,14 @@ const decide = asyncHandler(async (req, res) => {
     const user = await User.findById(lv.employee);
     lv.paid = paidFlagForLeaveType(lv.leaveType);
     if (lv.paid) {
+      // Balance lock.  Days already marked Paid in attendance are counted
+      // once: approving over them costs only the difference.
+      const marks = await projectedMarkChange({
+        employeeId: lv.employee, from: lv.fromDate, to: lv.toDate, leaveId: lv._id,
+        coverage: { from: lv.fromDate, to: lv.toDate, dayType: lv.dayType },
+      });
+      const shortfall = balanceShortfall(user, lv.days + marks);
+      if (shortfall) { res.status(400); throw new Error(shortfall); }
       user.leaveBalance.used = (user.leaveBalance.used || 0) + lv.days;
       await user.save();
     }
@@ -686,6 +683,8 @@ const setBalance = asyncHandler(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user) { res.status(404); throw new Error('Employee not found'); }
   const { yearlyAllowance, monthlyAllowance, used, resetDate } = req.body;
+  const editError = balanceEditError(user, { yearlyAllowance, used });
+  if (editError) { res.status(400); throw new Error(editError); }
   if (yearlyAllowance !== undefined) user.leaveBalance.yearlyAllowance = yearlyAllowance;
   if (monthlyAllowance !== undefined) user.leaveBalance.monthlyAllowance = monthlyAllowance;
   if (used !== undefined) user.leaveBalance.used = used;
@@ -1046,6 +1045,20 @@ const edit = asyncHandler(async (req, res) => {
         return;
       }
     } catch (e) { console.error('[leave.edit conflict pre-check]', e.message); }
+  }
+
+  // Balance lock: an edit may not charge more than the employee has left.
+  {
+    const extra = (next.paid ? nextDays : 0) - (previous.paid ? (Number(previous.days) || 0) : 0);
+    const marks = await projectedMarkChange({
+      employeeId: lv.employee, leaveId: lv._id,
+      from: new Date(Math.min(new Date(previous.fromDate).getTime(), new Date(next.fromDate).getTime())),
+      to: new Date(Math.max(new Date(previous.toDate).getTime(), new Date(next.toDate).getTime())),
+      coverage: next.paid ? { from: next.fromDate, to: next.toDate, dayType: next.dayType } : null,
+    });
+    const owner = await User.findById(lv.employee).select('name leaveBalance');
+    const shortfall = balanceShortfall(owner, extra + marks);
+    if (shortfall) { res.status(400); throw new Error(shortfall); }
   }
 
   // Apply the patch to the persistent doc.
