@@ -342,10 +342,40 @@ export default function EventsCalendar() {
   );
 }
 
+// CSV of the entries a tile lists; opens directly in Excel or Sheets.
+function exportRows(title, rows) {
+  const cell = (value) => {
+    let text = String(value ?? '');
+    // A spreadsheet would run text starting with these as a formula.
+    if (/^[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const lines = [
+    ['Title', 'Type', 'From', 'To', 'Holiday', 'Repeats yearly', 'Audience', 'Description'],
+    ...rows.map((ev) => [
+      ev.title, (TYPE_META[ev.type] || TYPE_META.custom).label,
+      ymd(ev.occStart), ymd(ev.occEnd || ev.occStart),
+      ev.isHoliday ? 'Yes' : 'No', ev.repeatYearly ? 'Yes' : 'No',
+      ev.audience || 'everyone', ev.description || '',
+    ]),
+  ].map((line) => line.map(cell).join(','));
+  // The leading BOM makes Excel read the file as UTF-8 (Hindi text included).
+  const url = URL.createObjectURL(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase()}-${ymd(new Date())}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 function TileDetails({ title, rows, onClose, onSelect }) {
   return (
     <Modal open onClose={onClose} size="lg" title={`${title} (${rows.length})`}
-      footer={<button className="btn-primary" onClick={onClose}>Close</button>}>
+      footer={<div className="flex justify-end gap-2 w-full">
+        <button type="button" className="btn-secondary" disabled={rows.length === 0}
+          onClick={() => exportRows(title, rows)}>Export CSV</button>
+        <button type="button" className="btn-primary" onClick={onClose}>Close</button>
+      </div>}>
       {rows.length === 0 ? <div className="text-sm text-slate-400 italic">Nothing to show.</div> : (
         <div className="space-y-2">
           {rows.map((ev) => {
