@@ -15,6 +15,16 @@ const TYPE_META = {
   holiday: { label: 'Holiday', icon: '🏖', cls: 'bg-emerald-50 text-emerald-700', dot: '#10b981' },
 };
 
+// The tiles above the calendar; `key` picks the entries from analytics.details.
+const TILES = [
+  { key: 'holidays', label: 'Total Holidays', accent: 'green' },
+  { key: 'festivals', label: 'Total Festivals', accent: 'amber' },
+  { key: 'companyEvents', label: 'Company Events', accent: 'blue' },
+  { key: 'custom', label: 'Custom Events', accent: 'brand' },
+  { key: 'birthdays', label: 'Birthdays on File', accent: 'red' },
+  { key: 'upcoming', label: 'Upcoming (90d)', accent: 'brand' },
+];
+
 const ymd = (d) => {
   const x = new Date(d);
   return `${x.getUTCFullYear()}-${String(x.getUTCMonth() + 1).padStart(2, '0')}-${String(x.getUTCDate()).padStart(2, '0')}`;
@@ -43,6 +53,7 @@ export default function EventsCalendar() {
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [drawer, setDrawer] = useState(null);
+  const [tile, setTile] = useState(null);
   const [modal, setModal] = useState(null);
 
   const monthStart = cursor;
@@ -182,12 +193,12 @@ export default function EventsCalendar() {
 
       {canManage && analytics && (
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-          <StatCard label="Total Holidays" value={analytics.totals.holidays} accent="green" />
-          <StatCard label="Total Festivals" value={analytics.totals.festivals} accent="amber" />
-          <StatCard label="Company Events" value={analytics.totals.companyEvents} accent="blue" />
-          <StatCard label="Custom Events" value={analytics.totals.custom} accent="brand" />
-          <StatCard label="Birthdays on File" value={analytics.totals.birthdays} accent="red" />
-          <StatCard label="Upcoming (90d)" value={analytics.upcoming.total} accent="brand" sub={`${analytics.upcoming.birthdays} birthdays · ${analytics.upcoming.holidays} holidays · ${analytics.upcoming.events} events`} />
+          {TILES.map((t) => (
+            <StatCard key={t.key} label={t.label} accent={t.accent}
+              value={t.key === 'upcoming' ? analytics.upcoming.total : analytics.totals[t.key]}
+              sub={t.key === 'upcoming' ? `${analytics.upcoming.birthdays} birthdays · ${analytics.upcoming.holidays} holidays · ${analytics.upcoming.events} events` : undefined}
+              onClick={analytics.details ? () => setTile(t) : undefined} />
+          ))}
         </div>
       )}
 
@@ -264,6 +275,12 @@ export default function EventsCalendar() {
         </div>
       )}
 
+      {/* Rendered before the drawer and edit modals so they open on top of it. */}
+      {tile && analytics?.details && (
+        <TileDetails title={tile.label} rows={analytics.details[tile.key] || []}
+          onClose={() => setTile(null)} onSelect={setDrawer} />
+      )}
+
       {drawer && (
         <EventDrawer ev={drawer} onClose={() => setDrawer(null)} canManage={canManage}
           onEdit={() => {
@@ -322,6 +339,40 @@ export default function EventsCalendar() {
           onCancel={() => setModal(null)} onSave={saveEvent} />
       )}
     </div>
+  );
+}
+
+function TileDetails({ title, rows, onClose, onSelect }) {
+  return (
+    <Modal open onClose={onClose} size="lg" title={`${title} (${rows.length})`}
+      footer={<button className="btn-primary" onClick={onClose}>Close</button>}>
+      {rows.length === 0 ? <div className="text-sm text-slate-400 italic">Nothing to show.</div> : (
+        <div className="space-y-2">
+          {rows.map((ev) => {
+            const m = TYPE_META[ev.type] || TYPE_META.custom;
+            return (
+              <button key={ev.id} type="button" onClick={() => onSelect(ev)}
+                className="w-full text-left rounded-lg border border-slate-200 hover:border-brand-300 p-3 flex items-start gap-3 dark:border-slate-700">
+                <span className="text-lg leading-none">{m.icon}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-slate-800 dark:text-slate-100">{ev.title}</div>
+                  <div className="text-xs text-slate-500">
+                    {fmtDate(ev.occStart)}{ev.occEnd && ev.occEnd !== ev.occStart ? ` → ${fmtDate(ev.occEnd)}` : ''}
+                    {ev.repeatYearly ? ' · Repeats yearly' : ''}
+                    {ev.audience && ev.audience !== 'everyone' ? ` · For ${ev.audience}` : ''}
+                  </div>
+                  {ev.description && <div className="text-xs text-slate-500 mt-1 whitespace-pre-wrap">{ev.description}</div>}
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <span className={`badge ${m.cls}`}>{m.label}</span>
+                  {ev.isHoliday && <span className="badge-green">Holiday</span>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </Modal>
   );
 }
 

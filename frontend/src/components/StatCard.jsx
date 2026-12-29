@@ -7,7 +7,7 @@ import { Link } from 'react-router-dom';
  * a clickable Link with a subtle hover state and a chevron in the
  * bottom corner so it's discoverable.
  */
-export default function StatCard({ label, value, sub, accent = 'brand', to }) {
+export default function StatCard({ label, value, sub, accent = 'brand', to, onClick }) {
   const accents = {
     brand: 'bg-brand-50 text-brand-700',
     green: 'bg-green-50 text-green-700',
@@ -30,7 +30,7 @@ export default function StatCard({ label, value, sub, accent = 'brand', to }) {
           </svg>
         </div>
       </div>
-      {to && (
+      {(to || onClick) && (
         <div className="mt-3 flex items-center text-[11px] text-slate-400 group-hover:text-brand-600 transition">
           View
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="ml-1 transition-transform group-hover:translate-x-0.5">
@@ -49,6 +49,18 @@ export default function StatCard({ label, value, sub, accent = 'brand', to }) {
       >
         {inner}
       </Link>
+    );
+  }
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="card group flex w-full flex-col text-left transition hover:border-brand-200 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-1 [&>.card-body]:w-full"
+      >
+        {inner}
+      </button>
     );
   }
 

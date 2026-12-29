@@ -198,6 +198,20 @@ const birthdaysToday = asyncHandler(async (_req, res) => {
 
 /* ===================== Analytics ================================== */
 
+/** A stored record shaped like a calendar occurrence, for the tile lists. */
+const _row = (fields) => ({
+  description: '', isHoliday: false, repeatYearly: false, linkedEmployee: null,
+  audience: 'everyone', notifyOffsets: [], raw: null, ...fields,
+});
+
+/** The next time a month-and-day falls, today included. */
+const _nextAnniversary = (date, today) => {
+  const d = new Date(date);
+  const inYear = (y) => new Date(Date.UTC(y, d.getUTCMonth(), d.getUTCDate()));
+  const thisYear = inYear(today.getUTCFullYear());
+  return thisYear >= today ? thisYear : inYear(today.getUTCFullYear() + 1);
+};
+
 /**
  * GET /api/events/analytics
  *
@@ -215,13 +229,47 @@ const analytics = asyncHandler(async (_req, res) => {
   // Every-time counts read from the raw collections because "totals"
   // is intentionally not date-bounded.  These stay in sync with the
   // resolver because the resolver reads the same collections.
-  const [totalHolidays, evTypeCounts, totalBirthdays] = await Promise.all([
-    require('../models/Holiday').countDocuments({}),
-    Event.aggregate([{ $group: { _id: '$type', n: { $sum: 1 } } }]),
-    User.countDocuments({ status: 'active', dateOfBirth: { $exists: true, $ne: null } }),
+  const [holidayDocs, eventDocs, employees] = await Promise.all([
+    require('../models/Holiday').find({}).sort({ date: 1 }).lean(),
+    Event.find({}).sort({ startDate: 1 }).lean(),
+    User.find({ status: 'active', dateOfBirth: { $exists: true, $ne: null } })
+      .select('name employeeId dateOfBirth').lean(),
   ]);
-  const byType = { festival: 0, company_event: 0, custom: 0, birthday: 0 };
-  for (const row of evTypeCounts) if (byType[row._id] !== undefined) byType[row._id] = row.n;
+
+  // The entries behind each tile.  Counts are the lengths of these lists,
+  // so a tile and what it opens can never disagree.
+  const events = (type) => eventDocs.filter((e) => e.type === type).map((e) => _row({
+    id: `event:${e._id}`, source: 'event', type, title: e.title, description: e.description || '',
+    occStart: e.startDate, occEnd: e.endDate || e.startDate, isHoliday: !!e.isHoliday,
+    repeatYearly: !!e.repeatYearly, linkedEmployee: e.linkedEmployee || null,
+    audience: e.audience || 'everyone', audienceDepartment: e.audienceDepartment || null,
+    audienceDesignation: e.audienceDesignation || null, audienceEmployees: e.audienceEmployees || [],
+    notify: e.notify !== false, notifyOffsets: e.notifyOffsets || [0], raw: e,
+  }));
+  const details = {
+    // A holiday is either a Holiday record or any event marked "work stops".
+    holidays: [
+      ...holidayDocs.map((h) => _row({
+        id: `holiday:${h._id}`, source: 'holiday', type: 'holiday', title: h.name,
+        description: h.description || '', occStart: h.date, occEnd: h.date, isHoliday: true, raw: h,
+      })),
+      ...['festival', 'company_event', 'custom'].flatMap(events).filter((e) => e.isHoliday),
+    ].sort((x, y) => new Date(x.occStart) - new Date(y.occStart)),
+    festivals: events('festival'),
+    companyEvents: events('company_event'),
+    custom: events('custom'),
+    birthdays: [
+      ...employees.map((u) => {
+        const next = _nextAnniversary(u.dateOfBirth, today);
+        return _row({
+          id: `birthday:${u._id}`, source: 'user_dob', type: 'birthday', title: `${u.name}'s Birthday`,
+          description: `${u.name} (${u.employeeId})`, occStart: next, occEnd: next, repeatYearly: true,
+          linkedEmployee: u._id, linkedEmployeeName: u.name,
+        });
+      }),
+      ...events('birthday'),
+    ].sort((x, y) => new Date(x.occStart) - new Date(y.occStart)),
+  };
 
   // ---- Upcoming buckets via shared partitioning -------------------
   const occurrences = await resolveOccurrences({ from, to });
@@ -230,15 +278,14 @@ const analytics = asyncHandler(async (_req, res) => {
   res.json({
     range: { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) },
     totals: {
-      holidays: totalHolidays,
-      festivals: byType.festival,
-      companyEvents: byType.company_event,
-      custom: byType.custom,
-      // Birthdays "on file" = active users with a DOB PLUS any stored
-      // birthday events that don't map to a user's DOB (rare, but the
-      // classifier includes both so totals stay honest).
-      birthdays: totalBirthdays + byType.birthday,
+      holidays: details.holidays.length,
+      festivals: details.festivals.length,
+      companyEvents: details.companyEvents.length,
+      custom: details.custom.length,
+      // Birthdays "on file" = active users with a DOB PLUS stored birthday events.
+      birthdays: details.birthdays.length,
     },
+    details: { ...details, upcoming: occurrences },
     upcoming: {
       birthdays: buckets.birthdays,
       holidays:  buckets.holidays,
