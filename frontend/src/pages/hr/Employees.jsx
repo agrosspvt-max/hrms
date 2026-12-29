@@ -31,6 +31,7 @@ const blank = {
   monthlySalary: 0,
   salaryStructure: { ...blankStructure },
   bankName: '', bankAccount: '', uanNumber: '', panNumber: '',
+  emergencyContact1: '', emergencyContact2: '', aadhaarNumber: '',
   joiningDate: new Date().toISOString().substring(0, 10),
   status: 'active', weeklyOff: [0],
   reviewFlow: 'direct_hr',
@@ -669,6 +670,9 @@ export function EmployeeForm({ mode, initial, departments, designations, onCance
         <div><label className="label">Employee ID</label><input className="input" value={form.employeeId} onChange={(e) => set('employeeId', e.target.value)} disabled={mode === 'edit' && !canEditEmployeeId} /></div>
         <div><label className="label">Email</label><input className="input" value={form.email} onChange={(e) => set('email', e.target.value)} /></div>
         <div><label className="label">Phone</label><input className="input" value={form.phone || ''} onChange={(e) => set('phone', e.target.value)} /></div>
+        <div><label className="label">Emergency Contact 1</label><input className="input" placeholder="Name, relation, phone" maxLength={120} value={form.emergencyContact1 || ''} onChange={(e) => set('emergencyContact1', e.target.value)} /></div>
+        <div><label className="label">Emergency Contact 2</label><input className="input" placeholder="Name, relation, phone" maxLength={120} value={form.emergencyContact2 || ''} onChange={(e) => set('emergencyContact2', e.target.value)} /></div>
+        <div><label className="label">Aadhaar No.</label><input className="input" inputMode="numeric" placeholder="12 digits" maxLength={14} value={form.aadhaarNumber || ''} onChange={(e) => set('aadhaarNumber', e.target.value)} /></div>
         {mode === 'create' && (
           <div><label className="label">Initial password (default "changeme123")</label><input className="input" value={form.password} onChange={(e) => set('password', e.target.value)} /></div>
         )}

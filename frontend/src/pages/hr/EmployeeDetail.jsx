@@ -268,6 +268,9 @@ export default function EmployeeDetail() {
               <div><span className="text-slate-400">Reporting to:</span> {emp.reportingManager || '—'}</div>
               <div><span className="text-slate-400">Weekly off:</span> {(emp.weeklyOff || []).map((d) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]).join(', ') || '—'}</div>
               <div><span className="text-slate-400">Leave balance:</span> {Math.max(0, (emp.leaveBalance?.yearlyAllowance || 0) - (emp.leaveBalance?.used || 0))} left</div>
+              <div><span className="text-slate-400">Emergency contact 1:</span> {emp.emergencyContact1 || '—'}</div>
+              <div><span className="text-slate-400">Emergency contact 2:</span> {emp.emergencyContact2 || '—'}</div>
+              <div><span className="text-slate-400">Aadhaar No.:</span> {emp.aadhaarNumber ? emp.aadhaarNumber.replace(/(\d{4})(?=\d)/g, '$1 ') : '—'}</div>
             </div>
           </div>
 

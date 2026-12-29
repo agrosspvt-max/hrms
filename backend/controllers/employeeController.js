@@ -121,6 +121,7 @@ const listEmployees = asyncHandler(async (req, res) => {
 // management dashboard.
 const getEmployee = asyncHandler(async (req, res) => {
   const u = await User.findById(req.params.id)
+    .select('+emergencyContact1 +emergencyContact2 +aadhaarNumber')
     .populate('department', 'name')
     .populate('designation', 'title')
     .populate('hodDepartment', 'name');
@@ -256,6 +257,7 @@ const updateEmployee = asyncHandler(async (req, res) => {
     'monthlySalary', 'salaryStructure', 'joiningDate', 'status', 'weeklyOff', 'leaveBalance',
     // Payslip payout details
     'bankName', 'bankAccount', 'uanNumber', 'panNumber',
+    'emergencyContact1', 'emergencyContact2', 'aadhaarNumber',
     // HOD + review-routing fields
     'isHOD', 'hodDepartment', 'hodPermissions', 'reviewFlow',
     // Job context (employee management dashboard)

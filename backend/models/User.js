@@ -158,6 +158,16 @@ const userSchema = new mongoose.Schema(
     uanNumber: { type: String, default: '', trim: true },  // UAN / PF number
     panNumber: { type: String, default: '', trim: true },
 
+    // Private details.  `select: false` keeps them out of every query (directory
+    // pickers, populates, /auth/me); only the HR employee profile asks for them.
+    emergencyContact1: { type: String, default: '', trim: true, maxlength: 120, select: false },
+    emergencyContact2: { type: String, default: '', trim: true, maxlength: 120, select: false },
+    aadhaarNumber: {
+      type: String, default: '', select: false,
+      set: (v) => String(v ?? '').replace(/[\s-]/g, ''),
+      match: [/^(\d{12})?$/, 'Aadhaar number must be 12 digits.'],
+    },
+
     // Date of birth - optional; powers automatic birthday events without
     // requiring HR to maintain them manually.
     dateOfBirth: { type: Date },
