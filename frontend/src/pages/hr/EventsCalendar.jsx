@@ -342,30 +342,39 @@ export default function EventsCalendar() {
   );
 }
 
-// CSV of the entries a tile lists; opens directly in Excel or Sheets.
+// PDF of the entries a tile lists, made by the browser's own print-to-PDF: no
+// extra library, and Hindi or any other script prints correctly.
 function exportRows(title, rows) {
-  const cell = (value) => {
-    let text = String(value ?? '');
-    // A spreadsheet would run text starting with these as a formula.
-    if (/^[=+\-@]/.test(text)) text = `'${text}`;
-    return `"${text.replace(/"/g, '""')}"`;
-  };
-  const lines = [
-    ['Title', 'Type', 'From', 'To', 'Holiday', 'Repeats yearly', 'Audience', 'Description'],
-    ...rows.map((ev) => [
-      ev.title, (TYPE_META[ev.type] || TYPE_META.custom).label,
-      ymd(ev.occStart), ymd(ev.occEnd || ev.occStart),
-      ev.isHoliday ? 'Yes' : 'No', ev.repeatYearly ? 'Yes' : 'No',
-      ev.audience || 'everyone', ev.description || '',
-    ]),
-  ].map((line) => line.map(cell).join(','));
-  // The leading BOM makes Excel read the file as UTF-8 (Hindi text included).
-  const url = URL.createObjectURL(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase()}-${ymd(new Date())}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const when = (ev) => fmtDate(ev.occStart) + (ev.occEnd && ev.occEnd !== ev.occStart ? ` to ${fmtDate(ev.occEnd)}` : '');
+  const body = rows.map((ev, i) => `<tr>
+    <td>${i + 1}</td><td>${esc(ev.title)}</td><td>${esc((TYPE_META[ev.type] || TYPE_META.custom).label)}</td>
+    <td>${esc(when(ev))}</td><td>${ev.isHoliday ? 'Yes' : 'No'}</td><td>${ev.repeatYearly ? 'Yes' : 'No'}</td>
+    <td>${esc(ev.audience || 'everyone')}</td><td>${esc(ev.description)}</td></tr>`).join('');
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(frame);
+  const doc = frame.contentDocument;
+  doc.open();
+  doc.write(`<!doctype html><meta charset="utf-8"><title>${esc(title)} ${ymd(new Date())}</title><style>
+    @page { size: A4 landscape; margin: 12mm; }
+    body { font: 11px system-ui, sans-serif; color: #111; }
+    h1 { font-size: 18px; margin: 0 0 2px; } p { margin: 0 0 12px; color: #555; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #bbb; padding: 5px 7px; text-align: left; vertical-align: top; }
+    th { background: #eee; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    tr { break-inside: avoid; }
+  </style><h1>${esc(title)}</h1><p>${rows.length} entries · exported ${esc(fmtDate(new Date()))}</p>
+  <table><thead><tr><th>#</th><th>Title</th><th>Type</th><th>Date</th><th>Holiday</th><th>Yearly</th><th>Audience</th><th>Description</th></tr></thead>
+  <tbody>${body}</tbody></table>`);
+  doc.close();
+  // The suggested file name comes from the page title, so lend it ours while printing.
+  const pageTitle = document.title;
+  document.title = `${title} ${ymd(new Date())}`;
+  const done = () => { document.title = pageTitle; frame.remove(); };
+  frame.contentWindow.onafterprint = done;
+  frame.contentWindow.focus();
+  frame.contentWindow.print();
 }
 
 function TileDetails({ title, rows, onClose, onSelect }) {
@@ -373,7 +382,7 @@ function TileDetails({ title, rows, onClose, onSelect }) {
     <Modal open onClose={onClose} size="lg" title={`${title} (${rows.length})`}
       footer={<div className="flex justify-end gap-2 w-full">
         <button type="button" className="btn-secondary" disabled={rows.length === 0}
-          onClick={() => exportRows(title, rows)}>Export CSV</button>
+          onClick={() => exportRows(title, rows)}>Export PDF</button>
         <button type="button" className="btn-primary" onClick={onClose}>Close</button>
       </div>}>
       {rows.length === 0 ? <div className="text-sm text-slate-400 italic">Nothing to show.</div> : (
