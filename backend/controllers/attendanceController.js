@@ -55,6 +55,25 @@ const effectiveStatusForDay = async (employee, day) => {
 };
 
 /**
+ * HR can call someone in on an approved leave day (or undo that).  Create or
+ * hide today's forms at once so they match the new mark.  Other days are left
+ * alone: nobody can be asked to fill a form for a day that has passed.
+ */
+const refreshTodaysForms = async (employeeId, day) => {
+  if (day.getTime() !== startOfDay(new Date()).getTime()) return;
+  try {
+    const Leave = require('../models/Leave');
+    const covered = await Leave.findOne({
+      employee: employeeId, status: 'approved', dayType: { $ne: 'half' },
+      fromDate: { $lte: day }, toDate: { $gte: day },
+    });
+    if (!covered) return;
+    const { syncEmployeeDay } = require('../services/businessStateSync');
+    await syncEmployeeDay({ employeeId, date: day, trigger: 'attendance_changed' });
+  } catch (e) { console.error('[attendance] form refresh failed:', e.message); }
+};
+
+/**
  * PUT /api/attendance/employee/:id/status   (HR)
  * Body: { date: 'YYYY-MM-DD', status, note? }
  *
@@ -269,6 +288,8 @@ const setStatus = asyncHandler(async (req, res) => {
     rt.publish(employee._id, 'attendance:changed', { date: day, status });
   } catch (_) { /* never blocks */ }
 
+  await refreshTodaysForms(employee._id, day);
+
   res.json({
     record,
     previousStatus,
@@ -326,6 +347,8 @@ const clearStatus = asyncHandler(async (req, res) => {
     });
     for (const lv of covering) await syncAttendanceForLeave(lv);
   } catch (e) { console.error('[attendance] leave re-sync after clear failed:', e.message); }
+
+  await refreshTodaysForms(employee._id, day);
 
   // The status the day will now show once the override is gone.
   const revertedStatus = await effectiveStatusForDay(employee, day);
@@ -436,6 +459,7 @@ const bulkSetStatus = asyncHandler(async (req, res) => {
       succeeded.push({ id: String(employee._id), name: employee.name });
       // Phase 47 -- per-employee realtime push so each affected user's
       // My Attendance / Dashboard refreshes.
+      await refreshTodaysForms(employee._id, day);
       rt.publish(employee._id, 'attendance:changed', { date: day, status });
     } catch (err) {
       failed.push({ id, name: '(error)', reason: err.message });
@@ -657,6 +681,7 @@ const bulkRangeApply = asyncHandler(async (req, res) => {
           note,
         },
       });
+      await refreshTodaysForms(employee._id, day);
       applied.push({ ...row });
     } catch (err) {
       failed.push({ ...row, error: err.message });

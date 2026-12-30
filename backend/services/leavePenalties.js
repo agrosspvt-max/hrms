@@ -21,6 +21,7 @@
 const mongoose = require('mongoose');
 const Penalty = require('../models/Penalty');
 const Attendance = require('../models/Attendance');
+const { isWorkedMark } = require('../utils/workedMark');
 const Submission = require('../models/Submission');
 const AuditLog = require('../models/AuditLog');
 const { startOfDay, formatYMD } = require('../utils/dateHelpers');
@@ -28,7 +29,6 @@ const { startOfDay, formatYMD } = require('../utils/dateHelpers');
 const SYSTEM_ACTOR_ID = new mongoose.Types.ObjectId('000000000000000000000000');
 const OPEN = ['active', 'pending', 'scheduled'];
 const MISSED = ['missed_submission', 'absent_submission'];
-const WORKED_MARKS = ['present', 'half_paid', 'half_unpaid'];
 
 const _audit = async (action, p, actor, meta) => {
   try {
@@ -58,7 +58,7 @@ const syncPenaltiesForLeaveDay = async ({ employeeId, day, leave = null, actor =
     }).lean();
     if (!open.length) return out;
     const mark = await Attendance.findOne({ employee: employeeId, date: target }).lean();
-    if (mark && mark.source === 'manual' && WORKED_MARKS.includes(mark.status)) return out;
+    if (isWorkedMark(mark)) return out;
 
     for (const p of open) {
       if (!dryRun) {

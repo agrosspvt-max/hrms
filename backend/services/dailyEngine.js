@@ -22,6 +22,7 @@ const Submission = require('../models/Submission');
 const Leave = require('../models/Leave');
 const Holiday = require('../models/Holiday');
 const Attendance = require('../models/Attendance');
+const { markedAsWorked } = require('../utils/workedMark');
 const { startOfDay, addDays, eachDay } = require('../utils/dateHelpers');
 const { isScheduledOn, buildScheduleLabel } = require('../utils/scheduleHelpers');
 const { getEventHolidayMap, isEventHolidayOn } = require('../utils/eventHolidays');
@@ -81,7 +82,7 @@ const ensureDailySubmissions = async (employee, day = new Date()) => {
   // is not affected by the manual override flag (we never push work onto
   // an employee who is on approved leave).
   const onLeave = await findApprovedLeave(employee._id, today);
-  if (onLeave && onLeave.dayType !== 'half') return [];
+  if (onLeave && onLeave.dayType !== 'half' && !(await markedAsWorked(employee._id, today))) return [];
 
   // Detect why this would be a non-working day.  Normal assignments are
   // skipped on these days; only assignments explicitly flagged

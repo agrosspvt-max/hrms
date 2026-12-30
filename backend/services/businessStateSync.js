@@ -79,6 +79,7 @@ const Leave = require('../models/Leave');
 const Submission = require('../models/Submission');
 const Holiday = require('../models/Holiday');
 const Attendance = require('../models/Attendance');
+const { markedAsWorked } = require('../utils/workedMark');
 const { startOfDay, addDays, formatYMD } = require('../utils/dateHelpers');
 
 /* --------------------------------------------------------------- */
@@ -127,12 +128,15 @@ const _hasEmployeeWork = (sub) => {
  * Returns null when the employee is not on any approved leave.
  */
 const _findApprovedLeave = async (employeeId, day) => {
-  return Leave.findOne({
+  const leave = await Leave.findOne({
     employee: employeeId,
     status: 'approved',
     fromDate: { $lte: day },
     toDate:   { $gte: day },
   }).lean();
+  // HR marked the day as worked: the full-day leave no longer covers it.
+  if (leave && leave.dayType !== 'half' && await markedAsWorked(employeeId, day)) return null;
+  return leave;
 };
 
 /* --------------------------------------------------------------- */

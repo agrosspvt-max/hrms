@@ -70,6 +70,7 @@
 const Submission              = require('../../models/Submission');
 const Penalty                 = require('../../models/Penalty');
 const Leave                   = require('../../models/Leave');
+const { isWorkedMark }        = require('../../utils/workedMark');
 const Attendance              = require('../../models/Attendance');
 const AttendanceConfirmation  = require('../../models/AttendanceConfirmation');
 const { startOfDay }          = require('../../utils/dateHelpers');
@@ -315,7 +316,7 @@ const classifyEmployeeDay = async ({ employee, day, preloaded }) => {
   ]);
 
   const weeklyOff  = isWeeklyOffFor(employee, target);
-  const onLeave    = !!(leave && leave.dayType !== 'half');
+  const onLeave    = !!(leave && leave.dayType !== 'half') && !isWorkedMark(attendanceRecord);
   const halfDayLeave = !!(leave && leave.dayType === 'half');
   const nonWorking = weeklyOff || !!holiday;
 

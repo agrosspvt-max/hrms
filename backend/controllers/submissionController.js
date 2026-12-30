@@ -9,6 +9,7 @@ const Notification = require('../models/Notification');
 const Attendance = require('../models/Attendance');
 const Template = require('../models/Template');
 const DependencyTask = require('../models/DependencyTask');
+const { markedAsWorked } = require('../utils/workedMark');
 const { ensureDailySubmissions, getBacklog, isWeeklyOff } = require('../services/dailyEngine');
 const { createDependencyTask } = require('../services/dependencyEngine');
 const { startOfDay } = require('../utils/dateHelpers');
@@ -175,7 +176,8 @@ const getToday = asyncHandler(async (req, res) => {
   });
   // Only a FULL-day leave suppresses the day's tasks.  A half-day leave
   // still requires the employee to work (and submit) the other half.
-  const fullDayLeave = leaveToday && leaveToday.dayType !== 'half' ? leaveToday : null;
+  const fullDayLeave = leaveToday && leaveToday.dayType !== 'half'
+    && !(await markedAsWorked(employee._id, today)) ? leaveToday : null;
   const halfDayLeave = leaveToday && leaveToday.dayType === 'half' ? leaveToday : null;
   const weeklyOff = isWeeklyOff(employee, today);
 
